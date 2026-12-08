@@ -62,3 +62,8 @@ class BoundedLRUCache(Generic[K, V]):
         """Remove every entry."""
         with self._lock:
             self._data.clear()
+
+    def __len__(self) -> int:
+        """Return the number of cached entries."""
+        with self._lock:
+            return len(self._data)

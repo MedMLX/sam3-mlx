@@ -5,9 +5,11 @@ from __future__ import annotations
 
 import importlib
 import math
+from collections.abc import Callable
 from types import ModuleType
-from typing import Callable, cast
+from typing import cast
 
+from hypothesis import given, settings, strategies as st
 import mlx.core as mx
 import numpy as np
 from numpy.typing import NDArray
@@ -348,3 +350,66 @@ def test_roi_align_matches_torchvision_when_available() -> None:
         np.testing.assert_allclose(
             cast(NDArray[np.float32], to_numpy(actual)), official_numpy, rtol=rtol, atol=atol
         )
+
+
+@given(
+    raw_boxes=st.lists(
+        st.tuples(
+            st.floats(-8.0, 12.0, allow_nan=False, allow_infinity=False, width=32),
+            st.floats(-8.0, 12.0, allow_nan=False, allow_infinity=False, width=32),
+            st.floats(-8.0, 12.0, allow_nan=False, allow_infinity=False, width=32),
+            st.floats(-8.0, 12.0, allow_nan=False, allow_infinity=False, width=32),
+        ),
+        min_size=0,
+        max_size=6,
+    ),
+    pooled_h=st.integers(1, 5),
+    pooled_w=st.integers(1, 5),
+)
+@settings(max_examples=40, deadline=None)
+def test_roi_align_handles_inverted_and_arbitrary_boxes_like_torchvision(
+    raw_boxes: list[tuple[float, float, float, float]],
+    pooled_h: int,
+    pooled_w: int,
+) -> None:
+    """Arbitrary, degenerate, and inverted boxes stay finite and match TorchVision."""
+    torch, torchvision_ops = _load_torchvision()
+    torch_tensor = cast(Callable[[object], object], getattr(torch, "tensor"))
+    official_roi_align = cast(
+        Callable[..., object],
+        getattr(torchvision_ops, "roi_align"),
+    )
+
+    image = _fixture_image(5, 6)[:1]
+    boxes_np = np.asarray(raw_boxes, dtype=np.float32).reshape(-1, 4)
+    official = official_roi_align(
+        torch_tensor(image),
+        [torch_tensor(boxes_np)],
+        output_size=(pooled_h, pooled_w),
+    )
+    official_np = to_numpy(getattr(official, "numpy")(), dtype=np.float32)
+
+    actual = roi_align(mx.array(image), [mx.array(boxes_np)], pooled_h, pooled_w)
+    evaluate_boundary(actual)
+    actual_np = to_numpy(actual, dtype=np.float32)
+
+    assert actual_np.shape == (len(boxes_np), image.shape[1], pooled_h, pooled_w)
+    assert np.isfinite(actual_np).all()
+    np.testing.assert_allclose(actual_np, official_np, rtol=1e-5, atol=1e-6)
+
+
+def test_roi_align_handles_huge_boxes_fast_and_rejects_overflow_span() -> None:
+    """Huge finite boxes stay bounded to feature bounds and overflowing spans fail fast."""
+    import time
+
+    image = mx.array(_fixture_image(5, 6)[:1])
+    boxes = mx.array([[0.0, 0.0, 1e8, 1e8]], dtype=mx.float32)
+    started = time.perf_counter()
+    actual = roi_align(image, [boxes], 2, 2)
+    evaluate_boundary(actual)
+    elapsed = time.perf_counter() - started
+    assert elapsed < 1.0
+    assert np.isfinite(to_numpy(actual)).all()
+
+    with pytest.raises(ValueError, match="finite"):
+        roi_align(image, [mx.array([[-3e38, 0.0, 3e38, 1.0]], dtype=mx.float32)], 1, 1)

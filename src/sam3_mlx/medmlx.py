@@ -176,7 +176,7 @@ def _load_input_image(path: Path, *, video: bool, frame_index: int) -> Image.Ima
             past the end of the video.
         MissingDependencyError: A video file without the OpenCV extra.
     """
-    from sam3_mlx._unsupported import Sam3MlxUnsupportedError
+    from sam3_mlx import Sam3MlxUnsupportedError
     from sam3_mlx.model.io_utils import load_video_frames, open_rgb_image
 
     try:

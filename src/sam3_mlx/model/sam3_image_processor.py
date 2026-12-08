@@ -19,10 +19,10 @@ from typing import Literal, Protocol, TypeAlias, cast
 import mlx.core as mx
 import numpy as np
 import numpy.typing as npt
-from medmlx_core.typing import ArrayLayer
+from medmlx_core.typing import ArrayLayer, MetalKernel
 from PIL import Image
 
-from sam3_mlx.mlx_runtime import evaluate_boundary, scalar_int
+from sam3_mlx.mlx_runtime import evaluate_boundary, scalar_int, to_numpy
 from sam3_mlx.model.bounded_cache import BoundedLRUCache
 from sam3_mlx.model.box_ops import box_cxcywh_to_xyxy
 from sam3_mlx.model.data_misc import FindStage, interpolate
@@ -135,145 +135,216 @@ def _readonly_array[DTypeT: np.generic](
 @lru_cache(maxsize=128)
 def _resize_weights_1d(in_size: int, out_size: int) -> ResizeWeights:
     """Cache immutable packed antialias indices and FP32 weights for one resize axis."""
+    if in_size < 1 or out_size < 1:
+        raise ValueError(
+            f"Resize dimensions must be positive; got in_size={in_size}, out_size={out_size}."
+        )
     scale = np.float32(in_size / out_size)
     support = max(scale, np.float32(1.0))
     invscale = np.float32(1.0 / float(scale)) if scale >= 1 else np.float32(1.0)
-    weights_by_output: list[tuple[IndexArray, WeightArray]] = []
-    for out_index in range(out_size):
-        # ATen's antialias kernel stores scales, centers, and totals in FP32.
-        center = np.float32(float(scale) * (out_index + 0.5))
-        start = max(int(float(center - support) + 0.5), 0)
-        stop = min(int(float(center + support) + 0.5), in_size)
-        indices = np.arange(start, stop, dtype=np.int64)
-        offsets = np.asarray(indices - center, dtype=np.float32)
-        distances = np.asarray(
-            (offsets.astype(np.float64) + 0.5) * float(invscale), dtype=np.float32
-        )
-        weights = np.maximum(np.float32(1.0) - np.abs(distances), np.float32(0.0))
-        total = np.float32(0.0)
-        for weight in weights:
-            total = np.float32(total + weight)
-        weights /= total
-        weights_by_output.append((_readonly_array(indices), _readonly_array(weights)))
-    taps = max(len(indices) for indices, _ in weights_by_output)
-    packed_indices = np.zeros((out_size, taps), dtype=np.int64)
-    coefficients = np.zeros((out_size, taps), dtype=np.float32)
-    for row, (source_indices, source_weights) in enumerate(weights_by_output):
-        packed_indices[row, : len(source_indices)] = source_indices
-        coefficients[row, : len(source_weights)] = source_weights
+    out_indices = np.arange(out_size, dtype=np.float64)
+    centers = ((out_indices + 0.5) * float(scale)).astype(np.float32)
+    starts = np.maximum(
+        np.trunc(centers.astype(np.float64) - float(support) + 0.5).astype(np.int64), 0
+    )
+    stops = np.minimum(
+        np.trunc(centers.astype(np.float64) + float(support) + 0.5).astype(np.int64),
+        in_size,
+    )
+    counts = stops - starts
+    taps = int(np.max(counts))
+    tap_offsets = np.arange(taps, dtype=np.int64)[None, :]
+    valid = tap_offsets < counts[:, None]
+    packed_indices = np.where(valid, starts[:, None] + tap_offsets, 0)
+    offsets = (packed_indices - centers[:, None]).astype(np.float32)
+    distances = ((offsets.astype(np.float64) + 0.5) * float(invscale)).astype(np.float32)
+    weights = np.maximum(np.float32(1.0) - np.abs(distances), np.float32(0.0))
+    weights = np.where(valid, weights, np.float32(0.0))
+    total = np.zeros((out_size,), dtype=np.float32)
+    for tap in range(taps):
+        total = (total + weights[:, tap]).astype(np.float32)
+    coefficients = (weights / total[:, None]).astype(np.float32)
     return _readonly_array(packed_indices), _readonly_array(coefficients)
 
 
-def _fused_multiply_add_float32(
-    multiplicand: object, multiplier: object, addend: object
-) -> npt.NDArray[np.float32]:
-    """Approximate fused multiply-add by evaluating in float64 and rounding to float32."""
-    return np.asarray(
-        np.asarray(multiplicand, dtype=np.float64)
-        * np.asarray(multiplier, dtype=np.float64)
-        + np.asarray(addend, dtype=np.float64),
-        dtype=np.float32,
+@lru_cache(maxsize=128)
+def _upsample_weights_1d(in_size: int, out_size: int) -> tuple[mx.array, mx.array]:
+    """Cache 2-tap bilinear upsample indices (int32) and weights (float32) on device."""
+    scale = np.float32(in_size / out_size)
+    source = (np.arange(out_size, dtype=np.float32) + np.float32(0.5)) * scale - np.float32(
+        0.5
+    )
+    raw0 = np.floor(source).astype(np.int64)
+    w1 = (source - raw0.astype(np.float32)).astype(np.float32)
+    w0 = (np.float32(1.0) - w1).astype(np.float32)
+    i0 = np.clip(raw0, 0, in_size - 1).astype(np.int32)
+    i1 = np.clip(raw0 + 1, 0, in_size - 1).astype(np.int32)
+    indices = mx.array(np.stack((i0, i1), axis=1), dtype=mx.int32)
+    coefficients = mx.array(np.stack((w0, w1), axis=1), dtype=mx.float32)
+    evaluate_boundary(indices, coefficients)
+    return indices, coefficients
+
+
+@lru_cache(maxsize=128)
+def _antialias_weights_1d_mx(in_size: int, out_size: int) -> tuple[mx.array, mx.array]:
+    """Cache packed antialias indices (int32) and weights (float32) on device."""
+    packed_indices, coefficients = _resize_weights_1d(in_size, out_size)
+    indices_mx = mx.array(packed_indices.astype(np.int32), dtype=mx.int32)
+    coeffs_mx = mx.array(coefficients, dtype=mx.float32)
+    evaluate_boundary(indices_mx, coeffs_mx)
+    return indices_mx, coeffs_mx
+
+
+_HORIZ_RESIZE_SOURCE = r"""
+    uint x_out = thread_position_in_grid.x;
+    uint y = thread_position_in_grid.y;
+    int out_w = idx_shape[0];
+    int taps = idx_shape[1];
+    if ((int)x_out >= out_w || (int)y >= src_shape[0]) return;
+    int in_w = src_shape[1];
+    size_t row_off = size_t(y) * in_w * 3;
+    size_t param_off = size_t(x_out) * taps;
+    size_t i0 = row_off + size_t(idx[param_off]) * 3;
+    float w0 = w[param_off];
+    float3 acc = float3(float(src[i0]), float(src[i0 + 1]), float(src[i0 + 2])) * w0;
+    for (int t = 1; t < taps; ++t) {
+        size_t ix = row_off + size_t(idx[param_off + t]) * 3;
+        float wt = w[param_off + t];
+        float3 p = float3(float(src[ix]), float(src[ix + 1]), float(src[ix + 2]));
+        acc = metal::fma(p, wt, acc);
+    }
+    size_t out_off = (size_t(y) * out_w + x_out) * 3;
+    out[out_off] = acc.x;
+    out[out_off + 1] = acc.y;
+    out[out_off + 2] = acc.z;
+"""
+
+_VERT_RESIZE_SOURCE = r"""
+    uint x = thread_position_in_grid.x;
+    uint y_out = thread_position_in_grid.y;
+    int out_w = src_shape[1];
+    int out_h = idx_shape[0];
+    int taps = idx_shape[1];
+    if ((int)x >= out_w || (int)y_out >= out_h) return;
+    size_t param_off = size_t(y_out) * taps;
+    size_t stride_y = size_t(out_w) * 3;
+    size_t x3 = size_t(x) * 3;
+    size_t p0 = size_t(idx[param_off]) * stride_y + x3;
+    float w0 = w[param_off];
+    float3 acc = float3(src[p0], src[p0 + 1], src[p0 + 2]) * w0;
+    for (int t = 1; t < taps; ++t) {
+        size_t pt = size_t(idx[param_off + t]) * stride_y + x3;
+        float wt = w[param_off + t];
+        acc = metal::fma(float3(src[pt], src[pt + 1], src[pt + 2]), wt, acc);
+    }
+    acc = clamp(metal::rint(acc), 0.0f, 255.0f);
+    size_t out_off = (size_t(y_out) * out_w + x) * 3;
+    out[out_off] = uchar(acc.x);
+    out[out_off + 1] = uchar(acc.y);
+    out[out_off + 2] = uchar(acc.z);
+"""
+
+
+@lru_cache(maxsize=1)
+def _horiz_resize_kernel() -> MetalKernel:
+    """Construct or retrieve the horizontal RGB separable resize Metal kernel."""
+    return cast(
+        MetalKernel,
+        mx.fast.metal_kernel(
+            name="sam3_resize_horiz_rgb",
+            input_names=["src", "idx", "w"],
+            output_names=["out"],
+            source=_HORIZ_RESIZE_SOURCE,
+        ),
     )
 
 
-def _resample_antialiased_axis(
-    image: npt.NDArray[np.float32], weights: ResizeWeights, *, axis: int
-) -> npt.NDArray[np.float32]:
-    """Apply cached weights in strips, preserving each pixel's FP32 FMA sequence.
+@lru_cache(maxsize=1)
+def _vert_resize_kernel() -> MetalKernel:
+    """Construct or retrieve the vertical RGB separable resize Metal kernel."""
+    return cast(
+        MetalKernel,
+        mx.fast.metal_kernel(
+            name="sam3_resize_vert_rgb",
+            input_names=["src", "idx", "w"],
+            output_names=["out"],
+            source=_VERT_RESIZE_SOURCE,
+        ),
+    )
 
-    Each FP64 image temporary is at most 4 MiB, except when a single output
-    strip is larger. The float32 destination contains the complete resized image.
-    """
-    indices, coefficients = weights
-    taps = indices.shape[1]
-    shape = (-1, 1, 1) if axis == 0 else (1, -1, 1)
-    output_shape = list(image.shape)
-    output_shape[axis] = len(indices)
-    output = np.empty(output_shape, dtype=np.float32)
-    across = 1 - axis
-    strip_size = max(1, (4 * 1024**2) // (8 * len(indices) * image.shape[2]))
-    for start in range(0, image.shape[across], strip_size):
-        window = [slice(None)] * 3
-        window[across] = slice(start, start + strip_size)
-        region = tuple(window)
-        source = image[region]
-        tile = np.take(source, indices[:, 0], axis=axis) * coefficients[:, 0].reshape(
-            shape
+
+def _resize_uint8_bilinear_mx(
+    image: mx.array,
+    size: tuple[int, int],
+) -> mx.array:
+    """Resize HWC uint8 RGB on Metal with FP32 FMA parity and uint8 rounding."""
+    out_h, out_w = size
+    if image.ndim != 3 or image.shape[2] != 3:
+        raise ValueError("Torchvision-style resize expects an RGB image array.")
+    in_h, in_w, _ = image.shape
+    if in_h < 1 or in_w < 1 or out_h < 1 or out_w < 1:
+        raise ValueError(
+            f"Resize dimensions must be positive; got {(in_h, in_w)} -> {size}."
         )
-        for tap in range(1, taps):
-            tile = _fused_multiply_add_float32(
-                np.take(source, indices[:, tap], axis=axis),
-                coefficients[:, tap].reshape(shape),
-                tile,
-            )
-        output[region] = tile
-    return output
+    if (in_h, in_w) == (out_h, out_w):
+        return image
+    if out_h >= in_h and out_w >= in_w:
+        ix, wx = _upsample_weights_1d(in_w, out_w)
+        iy, wy = _upsample_weights_1d(in_h, out_h)
+    else:
+        ix, wx = _antialias_weights_1d_mx(in_w, out_w)
+        iy, wy = _antialias_weights_1d_mx(in_h, out_h)
+    tmp = _horiz_resize_kernel()(
+        inputs=[image, ix, wx],
+        output_shapes=[(in_h, out_w, 3)],
+        output_dtypes=[mx.float32],
+        grid=(out_w, in_h, 1),
+        threadgroup=(min(out_w, 32), min(in_h, 8), 1),
+    )[0]
+    return _vert_resize_kernel()(
+        inputs=[tmp, iy, wy],
+        output_shapes=[(out_h, out_w, 3)],
+        output_dtypes=[mx.uint8],
+        grid=(out_w, out_h, 1),
+        threadgroup=(min(out_w, 32), min(out_h, 8), 1),
+    )[0]
 
 
-def _resize_uint8_bilinear_like_torchvision(
+def resize_uint8_bilinear_like_torchvision(
     image: npt.NDArray[np.uint8],
     size: tuple[int, int],
 ) -> npt.NDArray[np.uint8]:
     """Resize HWC uint8 RGB with the FP32 bilinear reference and uint8 rounding."""
-
     out_h, out_w = size
     if image.ndim != 3 or image.shape[2] != 3:
         raise ValueError("Torchvision-style resize expects an RGB image array.")
     in_h, in_w, _ = image.shape
     if (in_h, in_w) == (out_h, out_w):
+        if in_h < 1 or in_w < 1:
+            raise ValueError(
+                f"Resize dimensions must be positive; got {(in_h, in_w)} -> {size}."
+            )
         return image.copy()
+    resized = _resize_uint8_bilinear_mx(
+        mx.array(np.ascontiguousarray(image, dtype=np.uint8), dtype=mx.uint8),
+        size,
+    )
+    return to_numpy(resized, dtype=np.uint8)
 
-    image_f = image.astype(np.float32)
-    if out_h >= in_h and out_w >= in_w:
-        scale_y = np.float32(in_h / out_h)
-        scale_x = np.float32(in_w / out_w)
-        x_source = (
-            np.arange(out_w, dtype=np.float32) + np.float32(0.5)
-        ) * scale_x - np.float32(0.5)
-        x0_raw = np.floor(x_source).astype(np.int64)
-        x_weight = (x_source - x0_raw.astype(np.float32)).astype(np.float32)
-        x0 = np.clip(x0_raw, 0, in_w - 1)
-        x1 = np.clip(x0_raw + 1, 0, in_w - 1)
-        inv_x_weight = np.float32(1.0) - x_weight
-        y_source = (
-            np.arange(out_h, dtype=np.float32) + np.float32(0.5)
-        ) * scale_y - np.float32(0.5)
-        y0_raw = np.floor(y_source).astype(np.int64)
-        y_weight = (y_source - y0_raw.astype(np.float32))[:, None, None]
-        y0 = np.clip(y0_raw, 0, in_h - 1)
-        y1 = np.clip(y0_raw + 1, 0, in_h - 1)
 
-        # Interpolate each source row along x once, then blend the two source
-        # rows of every output row; each element sees the same FP32 operations.
-        rows = _fused_multiply_add_float32(
-            image_f[:, x1],
-            x_weight[:, None],
-            np.float32(image_f[:, x0] * inv_x_weight[:, None]),
-        )
-        top = rows[y0]
-        resized = _fused_multiply_add_float32(
-            rows[y1],
-            y_weight,
-            np.float32(top * (np.float32(1.0) - y_weight)),
-        )
-        return np.rint(resized).clip(0, 255).astype(np.uint8)
-
-    # ATen applies horizontal then vertical passes with FP32 fused accumulation.
-    tmp = _resample_antialiased_axis(image_f, _resize_weights_1d(in_w, out_w), axis=1)
-    resized = _resample_antialiased_axis(tmp, _resize_weights_1d(in_h, out_h), axis=0)
-    return np.rint(resized).clip(0, 255).astype(np.uint8)
+_resize_uint8_bilinear_like_torchvision = resize_uint8_bilinear_like_torchvision
 
 
 def _preprocess_rgb(image: Image.Image, resolution: int) -> mx.array:
     """Resize and normalize an 8-bit RGB PIL image to ``(3, resolution, resolution)``."""
-    img_np = _resize_uint8_bilinear_like_torchvision(
-        np.asarray(image, dtype=np.uint8),
+    img_mx = _resize_uint8_bilinear_mx(
+        mx.array(np.ascontiguousarray(image, dtype=np.uint8), dtype=mx.uint8),
         (resolution, resolution),
     )
     # ToDtype scales by the FP32 reciprocal; division changes BF16 rounding at 127.
-    img_mx = mx.array(img_np, dtype=mx.float32) * (1.0 / 255.0)  # [H, W, C]
-    img_mx = (img_mx - 0.5) / 0.5
-    return mx.transpose(img_mx, (2, 0, 1))  # [H, W, C] -> [C, H, W]
+    img_f = img_mx.astype(mx.float32) * (1.0 / 255.0)  # [H, W, C]
+    img_f = (img_f - 0.5) / 0.5
+    return mx.transpose(img_f, (2, 0, 1))  # [H, W, C] -> [C, H, W]
 
 
 def transform(image: ImageSource, resolution: object) -> mx.array:

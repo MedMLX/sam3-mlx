@@ -9,6 +9,7 @@ from collections.abc import Callable
 import mlx.core as mx
 from mlx import nn
 
+from sam3_mlx.model.bounded_cache import BoundedLRUCache
 from sam3_mlx.model.model_misc import MLP
 from sam3_mlx.sam.common import ConvNCHW, LayerNorm2d
 from sam3_mlx.sam.transformer import TwoWayTransformer
@@ -56,6 +57,40 @@ class MaskDecoder(nn.Module):
         ]
         self.iou_prediction_head = MLP(_DIM, _DIM, _NUM_MASK_TOKENS, 3)
         self.pred_obj_score_head = MLP(_DIM, _DIM, 1, 3)
+        self._compiled_forward: BoundedLRUCache[
+            tuple[object, ...],
+            Callable[
+                [mx.array, mx.array, mx.array, mx.array, mx.array, mx.array],
+                tuple[mx.array, mx.array],
+            ],
+        ] = BoundedLRUCache(maxsize=8)
+
+    def clear_compiled(self) -> None:
+        """Drop all cached ``mx.compile`` mask-decoder graphs."""
+        self._compiled_forward.clear()
+
+    def _forward_eager(
+        self,
+        image_embeddings: mx.array,
+        image_pe: mx.array,
+        sparse_prompt_embeddings: mx.array,
+        dense_prompt_embeddings: mx.array,
+        feat_s0: mx.array,
+        feat_s1: mx.array,
+        *,
+        multimask_output: bool,
+    ) -> tuple[mx.array, mx.array]:
+        """Decode masks without graph compilation."""
+        masks, iou_pred = self._predict_masks(
+            image_embeddings,
+            image_pe,
+            sparse_prompt_embeddings,
+            dense_prompt_embeddings,
+            (feat_s0, feat_s1),
+        )
+        if multimask_output:
+            return masks[:, 1:, :, :], iou_pred[:, 1:]
+        return _select_stable_single_mask(masks, iou_pred)
 
     def __call__(
         self,
@@ -82,16 +117,54 @@ class MaskDecoder(nn.Module):
             ``(masks, iou_pred)``: mask logits ``(B, M, 4H, 4W)`` with M = 3 or 1,
             and predicted IoU ``(B, M)``.
         """
-        masks, iou_pred = self._predict_masks(
+        feat_s0, feat_s1 = high_res_features
+        key = (
+            bool(multimask_output),
+            image_embeddings.dtype,
+            image_embeddings.shape,
+            image_pe.dtype,
+            image_pe.shape,
+            sparse_prompt_embeddings.dtype,
+            sparse_prompt_embeddings.shape,
+            dense_prompt_embeddings.dtype,
+            dense_prompt_embeddings.shape,
+            feat_s0.dtype,
+            feat_s0.shape,
+            feat_s1.dtype,
+            feat_s1.shape,
+        )
+        compiled = self._compiled_forward.get(key)
+        if compiled is None:
+            bound_multimask = bool(multimask_output)
+
+            def _run(
+                ie: mx.array,
+                ipe: mx.array,
+                sp: mx.array,
+                dp: mx.array,
+                s0: mx.array,
+                s1: mx.array,
+            ) -> tuple[mx.array, mx.array]:
+                return self._forward_eager(
+                    ie,
+                    ipe,
+                    sp,
+                    dp,
+                    s0,
+                    s1,
+                    multimask_output=bound_multimask,
+                )
+
+            compiled = mx.compile(_run, inputs=self.state)
+            self._compiled_forward[key] = compiled
+        return compiled(
             image_embeddings,
             image_pe,
             sparse_prompt_embeddings,
             dense_prompt_embeddings,
-            high_res_features,
+            feat_s0,
+            feat_s1,
         )
-        if multimask_output:
-            return masks[:, 1:, :, :], iou_pred[:, 1:]
-        return _select_stable_single_mask(masks, iou_pred)
 
     def _predict_masks(
         self,

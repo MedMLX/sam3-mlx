@@ -26,7 +26,7 @@ from typing import TYPE_CHECKING, Protocol
 
 from PIL import Image
 
-from sam3_mlx._unsupported import raise_unsupported
+from sam3_mlx import Sam3MlxUnsupportedError
 from sam3_mlx.model.bounded_cache import BoundedLRUCache
 
 if TYPE_CHECKING:
@@ -217,13 +217,13 @@ class LazyVideoFileFrames:
         """
         try:
             import cv2
-        except ModuleNotFoundError:
-            raise_unsupported(
+        except ModuleNotFoundError as exc:
+            raise Sam3MlxUnsupportedError(
                 "sam3_mlx.model.io_utils.LazyVideoFileFrames",
                 reason="optional-dependency",
                 detail="Video-file decoding requires OpenCV.",
                 alternative="an image folder, or install 'sam3-mlx[video]'",
-            )
+            ) from exc
         self.path = Path(video_path)
         self._capture: cv2.VideoCapture = cv2.VideoCapture(str(self.path))
         if not self._capture.isOpened():

@@ -1,5 +1,6 @@
 import gc
 
+from hypothesis import given, settings, strategies as st
 import mlx.core as mx
 import numpy as np
 
@@ -51,3 +52,54 @@ def test_position_encoding_cache_keeps_one_grid_for_a_batched_miss() -> None:
 
     single = to_numpy(pos((1, channels, side, side)))
     np.testing.assert_array_equal(batched_np, np.repeat(single, 8, axis=0))
+
+
+@given(
+    maxsize=st.integers(1, 16),
+    ops=st.lists(
+        st.tuples(
+            st.sampled_from(["set", "get", "reserve_set", "clear"]),
+            st.integers(0, 24),
+            st.integers(-100, 100),
+        ),
+        min_size=1,
+        max_size=80,
+    ),
+)
+@settings(max_examples=50, deadline=None)
+def test_bounded_lru_cache_never_exceeds_maxsize(
+    maxsize: int, ops: list[tuple[str, int, int]]
+) -> None:
+    """``BoundedLRUCache`` never exceeds ``maxsize`` and preserves LRU eviction order."""
+    cache = BoundedLRUCache[int, int](maxsize=maxsize)
+    oracle: dict[int, int] = {}
+
+    for op, key, value in ops:
+        if op == "set":
+            cache[key] = value
+            oracle.pop(key, None)
+            oracle[key] = value
+            while len(oracle) > maxsize:
+                oracle.pop(next(iter(oracle)))
+        elif op == "get":
+            got = cache.get(key)
+            expected = oracle.pop(key, None)
+            if expected is not None:
+                oracle[key] = expected
+            assert got == expected
+        elif op == "reserve_set":
+            cache.reserve()
+            while len(oracle) >= maxsize:
+                oracle.pop(next(iter(oracle)))
+            assert len(cache) < maxsize
+            cache[key] = value
+            oracle.pop(key, None)
+            oracle[key] = value
+            while len(oracle) > maxsize:
+                oracle.pop(next(iter(oracle)))
+        else:
+            cache.clear()
+            oracle.clear()
+        assert len(cache) <= maxsize
+        for k in list(oracle):
+            assert cache.get(k) == oracle[k]

@@ -5,6 +5,7 @@ import importlib
 from pathlib import Path
 from typing import TypedDict, cast
 
+from hypothesis import given, settings, strategies as st
 import numpy as np
 import numpy.typing as npt
 from PIL import Image, UnidentifiedImageError
@@ -914,3 +915,68 @@ def test_large_mask_groups_preserve_resize_sigmoid_decisions(dtype: mx.Dtype) ->
     observed = _state_array(state, "masks")
     assert observed.dtype == mx.bool_
     np.testing.assert_array_equal(to_numpy(observed), to_numpy(expected))
+
+
+_numpy_to_uint8 = cast(
+    Callable[[npt.NDArray[np.generic]], npt.NDArray[np.uint8]],
+    getattr(image_processor, "_numpy_to_uint8"),
+)
+
+
+@given(
+    pixels=st.lists(
+        st.floats(0.0, 1.0, width=32, allow_nan=False, allow_infinity=False),
+        min_size=3,
+        max_size=27,
+    ),
+    use_float64=st.booleans(),
+)
+@settings(max_examples=50, deadline=None)
+def test_numpy_to_uint8_matches_torchvision_scale_property(
+    pixels: list[float], use_float64: bool
+) -> None:
+    """Unit-float arrays convert via 255.999 scaling without uint8 overflow or drift."""
+    torch_module = importlib.import_module("torch")
+    v2_module = importlib.import_module("torchvision.transforms.v2")
+    to_dtype = _callable_attribute(v2_module, "ToDtype")
+    to_image = _callable_attribute(_attribute(v2_module, "functional"), "to_image")
+    official = _require_callable(
+        to_dtype(_attribute(torch_module, "uint8"), scale=True), "ToDtype"
+    )
+
+    usable = len(pixels) - (len(pixels) % 3)
+    dtype = np.float64 if use_float64 else np.float32
+    array = np.asarray(pixels[:usable], dtype=dtype).reshape(1, usable // 3, 3)
+
+    actual = _numpy_to_uint8(array)
+    expected = to_numpy(
+        _call_method(_call_method(official(to_image(array)), "permute", 1, 2, 0), "numpy"),
+        dtype=np.uint8,
+    )
+    assert actual.dtype == np.uint8
+    np.testing.assert_array_equal(actual, expected)
+
+
+@given(
+    field=st.sampled_from(
+        ["pred_logits", "presence_logit_dec", "pred_boxes", "pred_masks", "semantic_seg"]
+    ),
+    bad_value=st.sampled_from([float("nan"), float("inf"), float("-inf")]),
+    flat_index=st.integers(0, 100),
+)
+@settings(max_examples=40, deadline=None)
+def test_predict_rejects_any_nonfinite_element_property(
+    field: str, bad_value: float, flat_index: int
+) -> None:
+    """A single NaN or Inf element in any raw field is rejected before thresholding."""
+    outputs = _three_query_outputs(10.0)
+    arrays = cast(dict[str, mx.array], outputs)
+    target = to_numpy(arrays[field], dtype=np.float32)
+    flat = target.reshape(-1).copy()
+    flat[flat_index % flat.size] = bad_value
+    arrays[field] = mx.array(flat.reshape(target.shape), dtype=mx.float32)
+
+    processor = Sam3Processor(FakeModel(outputs), resolution=14)
+    state = _prompted_state(processor, (8, 4))
+    with pytest.raises(ValueError, match="non-finite"):
+        processor.predict(state)

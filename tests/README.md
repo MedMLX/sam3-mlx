@@ -10,9 +10,9 @@ Tests are grouped by the contract they protect:
   the real checkpoint against recorded upstream SAM 3 detections.
 - `medmlx/`: the registered runner's inputs, weights and outputs.
 - `perflib/`: connected-component labeling.
+- `proofs/`: Z3 SMT2 invariant proofs and runner.
 - `runtime/`: attention, encoder, decoder, geometry, position encoding, caches,
   precision and other MLX building blocks.
-- `unsupported/`: the error raised for upstream features that are not ported.
 - `video/`: video frame loading, per-frame inference and box tracking.
 
 Fixture paths live in `tests/_paths.py`.

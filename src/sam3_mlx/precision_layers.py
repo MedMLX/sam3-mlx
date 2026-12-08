@@ -2,13 +2,26 @@
 
 from __future__ import annotations
 
-import mlx.core as mx
-from mlx import nn
 from collections.abc import Callable
-from typing import cast
+from typing import TYPE_CHECKING, cast
+
+import mlx.core as mx
+from medmlx_core.precision_tiers import copy_layer, precision_layers
+from mlx import nn
 
 from sam3_mlx.attention_metal import HEAD_DIM as _NARROW_HEAD_DIM
 from sam3_mlx.attention_metal import attention_head_dim_32
+
+if TYPE_CHECKING:
+    from medmlx_core.typing import MlxRuntime
+
+_LAYERS = precision_layers(mx=cast("MlxRuntime", mx))
+AutocastLinear = cast(type[nn.Linear], _LAYERS.linear)
+AutocastConv2d = cast(type[nn.Conv2d], _LAYERS.conv2d)
+AutocastConvTranspose2d = cast(type[nn.ConvTranspose2d], _LAYERS.conv_transpose2d)
+Float32LayerNorm = cast(type[nn.LayerNorm], _LAYERS.layer_norm)
+Float32GroupNorm = cast(type[nn.GroupNorm], _LAYERS.group_norm)
+Float32GELU = cast(type[nn.GELU], _LAYERS.gelu)
 
 
 def _array_call(operation: object, x: mx.array) -> mx.array:
@@ -17,59 +30,14 @@ def _array_call(operation: object, x: mx.array) -> mx.array:
     return cast(Callable[[mx.array], mx.array], operation)(x)
 
 
-class AutocastLinear(nn.Linear):
-    """Linear layer that casts its input to the weight dtype before the product."""
-
-    def __call__(self, x: mx.array) -> mx.array:
-        """Cast the input to the linear weight dtype before projection."""
-        return super().__call__(x.astype(self.weight.dtype))
-
-
-class AutocastConv2d(nn.Conv2d):
-    """2-D convolution layer that casts its input to the weight dtype."""
-
-    def __call__(self, x: mx.array) -> mx.array:
-        """Cast the input to the convolution weight dtype before projection."""
-        return _array_call(getattr(super(), "__call__"), x.astype(self.weight.dtype))
-
-
-class AutocastConvTranspose2d(nn.ConvTranspose2d):
-    """Transposed 2-D convolution that casts its input to the weight dtype."""
-
-    def __call__(self, x: mx.array) -> mx.array:
-        """Cast the input to the transposed-convolution weight dtype."""
-        return _array_call(getattr(super(), "__call__"), x.astype(self.weight.dtype))
-
-
-class Float32LayerNorm(nn.LayerNorm):
-    """Layer normalization that casts its input to float32."""
-
-    def __call__(self, x: mx.array) -> mx.array:
-        """Run layer normalization with float32 input."""
-        return _array_call(getattr(super(), "__call__"), x.astype(mx.float32))
-
-
-class Float32GroupNorm(nn.GroupNorm):
-    """Group normalization that casts its input to float32."""
-
-    def __call__(self, x: mx.array) -> mx.array:
-        """Run group normalization with float32 input."""
-        return _array_call(getattr(super(), "__call__"), x.astype(mx.float32))
-
-
-class Float32GELU(nn.GELU):
-    """GELU evaluated in float32 and cast back to the input dtype."""
-
-    def __call__(self, x: mx.array) -> mx.array:
-        """Compute GELU in float32 and cast the result back to the input dtype."""
-        return _array_call(getattr(super(), "__call__"), x.astype(mx.float32)).astype(x.dtype)
-
-
 class MultiHeadAttention(nn.MultiHeadAttention):
     """MLX attention with an explicit BF16 accumulation boundary."""
 
     def __call__(
-        self, queries: mx.array, keys: mx.array, values: mx.array,
+        self,
+        queries: mx.array,
+        keys: mx.array,
+        values: mx.array,
         mask: mx.array | None = None,
     ) -> mx.array:
         """Project attention inputs and apply the configured accumulation boundary."""
@@ -95,14 +63,6 @@ def gelu(x: mx.array) -> mx.array:
 def gelu_tanh(x: mx.array) -> mx.array:
     """The tanh GELU approximation used by the cuBLASLt epilogue."""
     return _array_call(getattr(nn, "gelu_approx"), x)
-
-
-def copy_layer[T: nn.Module](source: T, implementation: type[T]) -> T:
-    """Copy a flat MLX layer's state without changing its parameter paths."""
-    result = implementation.__new__(implementation)
-    dict[str, object].update(result, source)
-    vars(result).update(vars(source))
-    return result
 
 
 def attention(
@@ -161,3 +121,17 @@ def attention(
 # kernel serves queries of at most 8 tokens.
 _FUSED_MIN_HEAD_DIM = 64
 _VECTOR_MAX_QUERY_LENGTH = 8
+
+__all__ = [
+    "AutocastConv2d",
+    "AutocastConvTranspose2d",
+    "AutocastLinear",
+    "Float32GELU",
+    "Float32GroupNorm",
+    "Float32LayerNorm",
+    "MultiHeadAttention",
+    "attention",
+    "copy_layer",
+    "gelu",
+    "gelu_tanh",
+]

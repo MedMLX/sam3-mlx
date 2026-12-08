@@ -16,6 +16,7 @@ from dataclasses import dataclass
 import mlx.core as mx
 from mlx import nn
 
+from sam3_mlx.model.bounded_cache import BoundedLRUCache
 from sam3_mlx.model.box_ops import box_cxcywh_to_xyxy
 from sam3_mlx.model.encoder import TransformerEncoderLayer
 from sam3_mlx.model.grid_sample_mlx import grid_sample
@@ -170,8 +171,24 @@ class SequenceGeometryEncoder(nn.Module):
         self.img_pre_norm = nn.LayerNorm(d_model)
         self.encode = [layer() for _ in range(num_layers)]
         self.encode_norm = nn.LayerNorm(d_model)
+        self._compiled_points: BoundedLRUCache[
+            tuple[object, ...], Callable[[mx.array, mx.array, mx.array], mx.array]
+        ] = BoundedLRUCache(maxsize=8)
+        self._compiled_boxes_tail: BoundedLRUCache[
+            tuple[object, ...], Callable[[mx.array, mx.array, mx.array], mx.array]
+        ] = BoundedLRUCache(maxsize=8)
+        self._compiled_encode_tail: BoundedLRUCache[
+            tuple[object, ...],
+            Callable[[mx.array, mx.array, mx.array, mx.array], mx.array],
+        ] = BoundedLRUCache(maxsize=8)
 
-    def _encode_points(
+    def clear_compiled(self) -> None:
+        """Drop all cached ``mx.compile`` geometry-encoder graphs."""
+        self._compiled_points.clear()
+        self._compiled_boxes_tail.clear()
+        self._compiled_encode_tail.clear()
+
+    def _encode_points_eager(
         self, points: mx.array, labels: mx.array, img_nhwc: mx.array
     ) -> mx.array:
         """Embed ``(N, B, 2)`` points against ``(B, H, W, C)`` image features."""
@@ -196,17 +213,32 @@ class SequenceGeometryEncoder(nn.Module):
         embed = embed + self.points_pos_enc_project(enc)
         return self.label_embed(labels.astype(mx.int64)) + embed
 
-    def _encode_boxes(
-        self, boxes: mx.array, labels: mx.array, img_nchw: mx.array
+    def _encode_points(
+        self, points: mx.array, labels: mx.array, img_nhwc: mx.array
     ) -> mx.array:
-        """Embed ``(N, B, 4)`` boxes against ``(B, C, H, W)`` image features."""
+        """Embed ``(N, B, 2)`` points against ``(B, H, W, C)`` image features."""
+        if points.shape[0] == 0:
+            return mx.zeros((0, points.shape[1], self.d_model), dtype=img_nhwc.dtype)
+        key = (
+            points.dtype,
+            points.shape,
+            labels.dtype,
+            labels.shape,
+            img_nhwc.dtype,
+            img_nhwc.shape,
+        )
+        compiled = self._compiled_points.get(key)
+        if compiled is None:
+            compiled = mx.compile(self._encode_points_eager, inputs=self.state)
+            self._compiled_points[key] = compiled
+        return compiled(points, labels, img_nhwc)
+
+    def _encode_boxes_tail_eager(
+        self, boxes: mx.array, labels: mx.array, sampled: mx.array
+    ) -> mx.array:
+        """Project ROI-aligned box features, coordinates and positional encodings."""
         n_boxes, bs = boxes.shape[:2]
         embed = self.boxes_direct_project(boxes)
-
-        H, W = img_nchw.shape[-2:]
-        boxes_xyxy = box_cxcywh_to_xyxy(boxes) * mx.array([W, H, W, H], dtype=boxes.dtype)
-        rois = [boxes_xyxy[:, i].astype(mx.float32) for i in range(bs)]
-        sampled = roi_align(img_nchw, rois, self.roi_size, self.roi_size)
         pooled = self.boxes_pool_project(mx.transpose(sampled, (0, 2, 3, 1)))
         pooled = mx.transpose(mx.reshape(pooled, (bs, n_boxes, self.d_model)), (1, 0, 2))
         embed = embed + pooled
@@ -221,6 +253,50 @@ class SequenceGeometryEncoder(nn.Module):
             mx.reshape(enc, (n_boxes, bs, enc.shape[-1]))
         )
         return self.label_embed(labels.astype(mx.int64)) + embed
+
+    def _encode_boxes(
+        self, boxes: mx.array, labels: mx.array, img_nchw: mx.array
+    ) -> mx.array:
+        """Embed ``(N, B, 4)`` boxes against ``(B, C, H, W)`` image features."""
+        n_boxes, bs = boxes.shape[:2]
+        if n_boxes == 0:
+            return mx.zeros((0, bs, self.d_model), dtype=img_nchw.dtype)
+
+        H, W = img_nchw.shape[-2:]
+        boxes_xyxy = box_cxcywh_to_xyxy(boxes) * mx.array([W, H, W, H], dtype=boxes.dtype)
+        rois = [boxes_xyxy[:, i].astype(mx.float32) for i in range(bs)]
+        # roi_align performs a host finite check, so keep it outside compiled tails.
+        sampled = roi_align(img_nchw, rois, self.roi_size, self.roi_size)
+        key = (
+            boxes.dtype,
+            boxes.shape,
+            labels.dtype,
+            labels.shape,
+            sampled.dtype,
+            sampled.shape,
+        )
+        compiled = self._compiled_boxes_tail.get(key)
+        if compiled is None:
+            compiled = mx.compile(self._encode_boxes_tail_eager, inputs=self.state)
+            self._compiled_boxes_tail[key] = compiled
+        return compiled(boxes, labels, sampled)
+
+    def _encode_tail_eager(
+        self,
+        embeds: mx.array,
+        mask: mx.array,
+        feats: mx.array,
+        pos_embeds: mx.array,
+    ) -> mx.array:
+        """Project concatenated prompt tokens and refine them against image memory."""
+        embeds = self.norm(self.final_proj(embeds))
+        # The layers run batch-first.
+        x = mx.transpose(embeds, (1, 0, 2))
+        memory = mx.transpose(feats, (1, 0, 2))
+        pos = mx.transpose(pos_embeds, (1, 0, 2))
+        for layer in self.encode:
+            x = layer(tgt=x, memory=memory, tgt_key_padding_mask=mask, pos=pos)
+        return self.encode_norm(mx.transpose(x, (1, 0, 2)))
 
     def __call__(
         self,
@@ -259,12 +335,19 @@ class SequenceGeometryEncoder(nn.Module):
         embeds, mask = concat_padded_sequences(
             embeds, mask, cls, mx.zeros((B, 1), dtype=mask.dtype)
         )
-        embeds = self.norm(self.final_proj(embeds))
-
-        # The layers run batch-first.
-        x = mx.transpose(embeds, (1, 0, 2))
-        memory = mx.transpose(feats, (1, 0, 2))
-        pos = mx.transpose(img_pos_embeds[-1], (1, 0, 2))
-        for layer in self.encode:
-            x = layer(tgt=x, memory=memory, tgt_key_padding_mask=mask, pos=pos)
-        return self.encode_norm(mx.transpose(x, (1, 0, 2))), mask
+        pos_embeds = img_pos_embeds[-1]
+        key = (
+            embeds.dtype,
+            embeds.shape,
+            mask.dtype,
+            mask.shape,
+            feats.dtype,
+            feats.shape,
+            pos_embeds.dtype,
+            pos_embeds.shape,
+        )
+        compiled = self._compiled_encode_tail.get(key)
+        if compiled is None:
+            compiled = mx.compile(self._encode_tail_eager, inputs=self.state)
+            self._compiled_encode_tail[key] = compiled
+        return compiled(embeds, mask, feats, pos_embeds), mask

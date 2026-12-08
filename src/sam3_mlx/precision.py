@@ -2,28 +2,46 @@
 
 from __future__ import annotations
 
-import os
 from collections.abc import Iterable
-from typing import Literal, TypeAlias, cast
+from typing import TYPE_CHECKING, Literal, TypeAlias, cast
 
 import mlx.core as mx
+from medmlx_core.errors import InvalidInputError
+from medmlx_core.precision_tiers import (
+    Precision as TierPrecision,
+)
+from medmlx_core.precision_tiers import (
+    cast_visual_input as _cast_tier_visual_input,
+)
+from medmlx_core.precision_tiers import (
+    check_matmul_precision as _check_tier_matmul_precision,
+)
+from medmlx_core.precision_tiers import (
+    copy_layer,
+    precision_layers,
+)
+from medmlx_core.precision_tiers import (
+    request_precision as _request_tier_precision,
+)
 from mlx import nn
 from mlx.utils import tree_unflatten
 
-from sam3_mlx.precision_layers import (
-    AutocastConv2d, AutocastConvTranspose2d, AutocastLinear,
-    Float32GELU, Float32GroupNorm, Float32LayerNorm, copy_layer,
-)
+if TYPE_CHECKING:
+    from medmlx_core.typing import MlxRuntime
 
 PrecisionPolicy: TypeAlias = Literal["fp32", "tf32", "bf16"]
+
+_POLICY_TO_TIER: dict[PrecisionPolicy, TierPrecision] = {
+    "fp32": "source-fp32",
+    "tf32": "tf32",
+    "bf16": "fast-bf16",
+}
 
 _POLICY_COMPUTE_DTYPE: dict[PrecisionPolicy, mx.Dtype] = {
     "fp32": mx.float32,
     "tf32": mx.float32,
     "bf16": mx.bfloat16,
 }
-
-_TF32_VARIABLE = "MLX_ENABLE_TF32"
 
 
 def parse_precision(value: object) -> PrecisionPolicy:
@@ -45,8 +63,7 @@ def request_matmul_precision(policy: PrecisionPolicy) -> None:
     keeps that choice, so this must run before that product; the shared MedMLX
     import defaults the variable to ``"0"``. Other policies leave it unchanged.
     """
-    if policy == "tf32":
-        os.environ[_TF32_VARIABLE] = "1"
+    _request_tier_precision(_POLICY_TO_TIER[policy])
 
 
 def check_matmul_precision(policy: PrecisionPolicy) -> None:
@@ -58,28 +75,11 @@ def check_matmul_precision(policy: PrecisionPolicy) -> None:
     Raises:
         ValueError: The process-wide setting disagrees with ``policy``.
     """
-    reduced = _reduced_float32_matmul()
-    if policy == "tf32" and not reduced:
-        raise ValueError(
-            "precision='tf32' is not active: it needs an M5 or later GPU on "
-            "macOS 26.2 or later, and MLX had to start with MLX_ENABLE_TF32=1. "
-            "Build the model before any other MLX float32 product in the "
-            "process, or start Python with MLX_ENABLE_TF32=1."
-        )
-    if policy != "tf32" and reduced:
-        raise ValueError(
-            f"precision={policy!r} needs full float32 products, but this process "
-            "runs them in TF32 (MLX_ENABLE_TF32=1). Pass precision='tf32', or "
-            "start a new process without MLX_ENABLE_TF32=1."
-        )
-
-
-def _reduced_float32_matmul() -> bool:
-    # 1 + 2**-15 needs 16 mantissa bits and TF32 keeps 10, so a reduced product
-    # rounds it to 1. MLX takes the reduced path from 2x2 upward.
-    value = mx.full((2, 2), 1.0 + 2.0**-15, dtype=mx.float32)
-    product = mx.matmul(value, mx.ones((2, 2), dtype=mx.float32))
-    return product[0, 0].item() != 2.0 + 2.0**-14
+    tier = _POLICY_TO_TIER[policy]
+    try:
+        _check_tier_matmul_precision(tier, cast("MlxRuntime", mx))
+    except InvalidInputError as exc:
+        raise InvalidInputError(str(exc).replace(repr(tier), repr(policy))) from exc
 
 
 def compute_dtype_for_policy(policy: PrecisionPolicy) -> mx.Dtype:
@@ -104,22 +104,19 @@ def model_precision(model: object) -> PrecisionPolicy:
 
 def cast_visual_input(image: mx.array, policy: PrecisionPolicy) -> mx.array:
     """Cast a normalized FP32 image exactly once at the visual-model boundary."""
-
-    target = compute_dtype_for_policy(policy)
-    if image.dtype == target:
-        return image
-    return image.astype(target)
+    return _cast_tier_visual_input(
+        image, _POLICY_TO_TIER[policy], mx=cast("MlxRuntime", mx)
+    )
 
 
 def apply_precision_policy(model: nn.Module, policy: PrecisionPolicy) -> None:
     """Cast ``model`` in place to ``policy`` after weights load and before compilation.
 
     Records ``precision`` and ``compute_dtype`` on the model and drops any compiled
-    visual/grounding graphs so they are rebuilt at the new dtype. BF16 keeps FP32
-    source weights for everything except the autocast projections, which cast
-    their inputs to the BF16 weight dtype.
+    graphs so they are rebuilt at the new dtype. BF16 keeps FP32 source weights
+    for everything except the autocast projections, which cast their inputs to
+    the BF16 weight dtype.
     """
-
     model.set_dtype(mx.float32)
     _configure_autocast_layers(model, bf16=policy == "bf16")
     setattr(model, "precision", policy)
@@ -129,6 +126,10 @@ def apply_precision_policy(model: nn.Module, policy: PrecisionPolicy) -> None:
             clearer = getattr(owner, name, None)
             if callable(clearer):
                 clearer()
+    for submodule in cast(Iterable[object], model.modules()):
+        clearer = getattr(submodule, "clear_compiled", None)
+        if callable(clearer):
+            clearer()
 
 
 def _configure_autocast_layers(model: nn.Module, *, bf16: bool) -> None:
@@ -145,13 +146,14 @@ def _configure_autocast_layers(model: nn.Module, *, bf16: bool) -> None:
             fp32_projections.update(
                 id(child) for child in cast(Iterable[object], module.modules())
             )
+    layers = precision_layers(mx=cast("MlxRuntime", mx))
     implementations: dict[type[nn.Module], type[nn.Module]] = {
-        nn.Linear: AutocastLinear,
-        nn.Conv2d: AutocastConv2d,
-        nn.ConvTranspose2d: AutocastConvTranspose2d,
-        nn.LayerNorm: Float32LayerNorm,
-        nn.GroupNorm: Float32GroupNorm,
-        nn.GELU: Float32GELU,
+        nn.Linear: cast(type[nn.Module], layers.linear),
+        nn.Conv2d: cast(type[nn.Module], layers.conv2d),
+        nn.ConvTranspose2d: cast(type[nn.Module], layers.conv_transpose2d),
+        nn.LayerNorm: cast(type[nn.Module], layers.layer_norm),
+        nn.GroupNorm: cast(type[nn.Module], layers.group_norm),
+        nn.GELU: cast(type[nn.Module], layers.gelu),
     }
     if not bf16:
         # FP32 restores the plain layers a previous BF16 policy replaced.

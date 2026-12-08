@@ -6,7 +6,6 @@ from importlib import import_module
 from importlib.metadata import PackageNotFoundError, version as _package_version
 from typing import TYPE_CHECKING
 
-from sam3_mlx._unsupported import Sam3MlxUnsupportedError
 from sam3_mlx.medmlx import run
 
 if TYPE_CHECKING:
@@ -16,6 +15,42 @@ if TYPE_CHECKING:
         build_sam3_video_model,
         build_sam3_video_predictor,
     )
+
+# Upstream facebookresearch/sam3 commit the port was checked against.
+_UPSTREAM_COMMIT = "2814fa619404a722d03e9a012e083e4f293a4e53"
+_UNSUPPORTED_REASONS = frozenset({"optional-dependency"})
+
+
+class Sam3MlxUnsupportedError(NotImplementedError):
+    """Raised when an upstream SAM3 feature has no MLX implementation."""
+
+    def __init__(
+        self,
+        feature: str,
+        *,
+        reason: str,
+        alternative: str | None = None,
+        detail: str | None = None,
+    ) -> None:
+        """Record a recognized unsupported-feature reason and optional guidance."""
+        if reason not in _UNSUPPORTED_REASONS:
+            known = ", ".join(sorted(_UNSUPPORTED_REASONS))
+            raise ValueError(
+                f"Unknown unsupported reason {reason!r}; use one of: {known}."
+            )
+        self.feature = feature
+        self.reason = reason
+        self.alternative = alternative
+        self.detail = detail
+        self.upstream_commit = _UPSTREAM_COMMIT
+
+        message = f"{feature} is not supported in sam3_mlx ({reason})."
+        if detail:
+            message = f"{message} {detail}"
+        if alternative:
+            message = f"{message} Use {alternative} instead."
+        super().__init__(f"{message} Upstream source commit: {_UPSTREAM_COMMIT}.")
+
 
 try:
     __version__ = _package_version("sam3-mlx")

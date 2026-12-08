@@ -11,7 +11,7 @@ from numpy.typing import NDArray
 from PIL import Image
 from tests._images import chest_frame as _real_frame
 
-from sam3_mlx._unsupported import Sam3MlxUnsupportedError
+from sam3_mlx import Sam3MlxUnsupportedError
 from sam3_mlx.mlx_runtime import to_numpy
 from sam3_mlx.model.bounded_cache import BoundedLRUCache
 from sam3_mlx.model.io_utils import (

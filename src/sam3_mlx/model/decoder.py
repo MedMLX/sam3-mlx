@@ -15,6 +15,7 @@ from collections.abc import Callable
 import mlx.core as mx
 from mlx import nn
 
+from sam3_mlx.model.bounded_cache import BoundedLRUCache
 from sam3_mlx.model.box_ops import box_cxcywh_to_xyxy
 from sam3_mlx.model.model_misc import (
     MLP,
@@ -143,6 +144,17 @@ class TransformerDecoder(nn.Module):
         self.query_embed.weight = mx.random.normal(
             shape=self.query_embed.weight.shape, scale=1.0, loc=0.0, dtype=mx.float32
         )
+        self._compiled_forward: BoundedLRUCache[
+            tuple[object, ...],
+            Callable[
+                [mx.array, mx.array, mx.array, mx.array, mx.array],
+                tuple[mx.array, mx.array, mx.array, mx.array],
+            ],
+        ] = BoundedLRUCache(maxsize=8)
+
+    def clear_compiled(self) -> None:
+        """Drop all cached ``mx.compile`` decoder graphs."""
+        self._compiled_forward.clear()
 
     def _get_rpb_matrix(
         self, reference_boxes: mx.array, coords_h: mx.array, coords_w: mx.array
@@ -198,6 +210,58 @@ class TransformerDecoder(nn.Module):
             - ``presence_logits``: ``(num_layers, B, 1)``.
             - ``presence_feats``: final presence-token features ``(B, 1, C)``.
         """
+        key = (
+            tgt.dtype,
+            tgt.shape,
+            memory.dtype,
+            memory.shape,
+            pos.dtype,
+            pos.shape,
+            memory_text.dtype,
+            memory_text.shape,
+            text_attention_mask.dtype,
+            text_attention_mask.shape,
+            feat_size,
+            bool(return_intermediate),
+        )
+        compiled = self._compiled_forward.get(key)
+        if compiled is None:
+            bound_feat_size = feat_size
+            bound_return_intermediate = bool(return_intermediate)
+
+            def _run(
+                t: mx.array,
+                m: mx.array,
+                p: mx.array,
+                mt: mx.array,
+                tm: mx.array,
+            ) -> tuple[mx.array, mx.array, mx.array, mx.array]:
+                return self._forward_eager(
+                    t,
+                    m,
+                    p,
+                    mt,
+                    tm,
+                    feat_size=bound_feat_size,
+                    return_intermediate=bound_return_intermediate,
+                )
+
+            compiled = mx.compile(_run, inputs=self.state)
+            self._compiled_forward[key] = compiled
+        return compiled(tgt, memory, pos, memory_text, text_attention_mask)
+
+    def _forward_eager(
+        self,
+        tgt: mx.array,
+        memory: mx.array,
+        pos: mx.array,
+        memory_text: mx.array,
+        text_attention_mask: mx.array,
+        *,
+        feat_size: tuple[int, int],
+        return_intermediate: bool = True,
+    ) -> tuple[mx.array, mx.array, mx.array, mx.array]:
+        """Run decoder layers without graph compilation."""
         bs = tgt.shape[0]
         reference_boxes = mx.sigmoid(
             mx.tile(self.reference_points.weight[None], (bs, 1, 1))
