@@ -86,6 +86,12 @@ def _assemble_sam3_image_components(
     inst_interactive_predictor = (
         SAM3InteractiveImagePredictor() if enable_inst_interactivity else None
     )
+    transformer.encoder.compile_inference = compile
+    transformer.decoder.compile_inference = compile
+    segmentation_head.compile_inference = compile
+    input_geometry_encoder.compile_inference = compile
+    if inst_interactive_predictor is not None:
+        inst_interactive_predictor.model.sam_mask_decoder.compile_inference = compile
     return create_sam3_model(
         backbone,
         transformer,

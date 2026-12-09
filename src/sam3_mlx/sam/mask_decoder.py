@@ -57,6 +57,7 @@ class MaskDecoder(nn.Module):
         ]
         self.iou_prediction_head = MLP(_DIM, _DIM, _NUM_MASK_TOKENS, 3)
         self.pred_obj_score_head = MLP(_DIM, _DIM, 1, 3)
+        self.compile_inference = True
         self._compiled_forward: BoundedLRUCache[
             tuple[object, ...],
             Callable[
@@ -118,6 +119,11 @@ class MaskDecoder(nn.Module):
             and predicted IoU ``(B, M)``.
         """
         feat_s0, feat_s1 = high_res_features
+        if not self.compile_inference:
+            return self._forward_eager(
+                image_embeddings, image_pe, sparse_prompt_embeddings, dense_prompt_embeddings,
+                feat_s0, feat_s1, multimask_output=multimask_output,
+            )
         key = (
             bool(multimask_output),
             image_embeddings.dtype,

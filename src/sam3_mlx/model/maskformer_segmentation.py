@@ -97,6 +97,7 @@ class UniversalSegmentationHead(nn.Module):
         self.cross_attn_norm = nn.LayerNorm(hidden_dim)
         self.semantic_seg_head = nn.Conv2d(hidden_dim, 1, kernel_size=1)
         self.instance_seg_head = nn.Conv2d(hidden_dim, hidden_dim, kernel_size=1)
+        self.compile_inference = True
         self._compiled_forward: BoundedLRUCache[
             tuple[object, ...], Callable[..., dict[str, mx.array]]
         ] = BoundedLRUCache(maxsize=8)
@@ -163,6 +164,10 @@ class UniversalSegmentationHead(nn.Module):
             ``pred_masks`` ``(B, Q, H, W)`` and ``semantic_seg`` ``(B, 1, H, W)``
             logits at the resolution of the first backbone level.
         """
+        if not self.compile_inference:
+            return self._forward_eager(
+                obj_queries, image_ids, encoder_hidden_states, prompt, prompt_mask, *backbone_feats
+            )
         key = (
             tuple((feat.dtype, feat.shape) for feat in backbone_feats),
             obj_queries.dtype,

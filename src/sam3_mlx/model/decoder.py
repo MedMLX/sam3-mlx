@@ -144,6 +144,7 @@ class TransformerDecoder(nn.Module):
         self.query_embed.weight = mx.random.normal(
             shape=self.query_embed.weight.shape, scale=1.0, loc=0.0, dtype=mx.float32
         )
+        self.compile_inference = True
         self._compiled_forward: BoundedLRUCache[
             tuple[object, ...],
             Callable[
@@ -210,6 +211,11 @@ class TransformerDecoder(nn.Module):
             - ``presence_logits``: ``(num_layers, B, 1)``.
             - ``presence_feats``: final presence-token features ``(B, 1, C)``.
         """
+        if not self.compile_inference:
+            return self._forward_eager(
+                tgt, memory, pos, memory_text, text_attention_mask,
+                feat_size=feat_size, return_intermediate=return_intermediate,
+            )
         key = (
             tgt.dtype,
             tgt.shape,

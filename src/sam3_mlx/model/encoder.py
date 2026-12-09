@@ -91,6 +91,7 @@ class TransformerEncoderFusion(nn.Module):
         """Build ``num_layers`` layers from the ``layer`` factory."""
         super().__init__()
         self.layers = [layer() for _ in range(num_layers)]
+        self.compile_inference = True
         self._compiled_forward: BoundedLRUCache[
             tuple[object, ...],
             Callable[[mx.array, mx.array, mx.array, mx.array], EncoderFusionOutput],
@@ -133,6 +134,8 @@ class TransformerEncoderFusion(nn.Module):
         ``prompt`` is ``(L, B, C)`` and ``prompt_key_padding_mask`` ``(B, L)``,
         True at padding.
         """
+        if not self.compile_inference:
+            return self._forward_eager(src, src_pos, prompt, prompt_key_padding_mask)
         key = (
             src.dtype,
             src.shape,

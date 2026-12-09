@@ -171,6 +171,7 @@ class SequenceGeometryEncoder(nn.Module):
         self.img_pre_norm = nn.LayerNorm(d_model)
         self.encode = [layer() for _ in range(num_layers)]
         self.encode_norm = nn.LayerNorm(d_model)
+        self.compile_inference = True
         self._compiled_points: BoundedLRUCache[
             tuple[object, ...], Callable[[mx.array, mx.array, mx.array], mx.array]
         ] = BoundedLRUCache(maxsize=8)
@@ -219,6 +220,8 @@ class SequenceGeometryEncoder(nn.Module):
         """Embed ``(N, B, 2)`` points against ``(B, H, W, C)`` image features."""
         if points.shape[0] == 0:
             return mx.zeros((0, points.shape[1], self.d_model), dtype=img_nhwc.dtype)
+        if not self.compile_inference:
+            return self._encode_points_eager(points, labels, img_nhwc)
         key = (
             points.dtype,
             points.shape,
@@ -267,6 +270,8 @@ class SequenceGeometryEncoder(nn.Module):
         rois = [boxes_xyxy[:, i].astype(mx.float32) for i in range(bs)]
         # roi_align performs a host finite check, so keep it outside compiled tails.
         sampled = roi_align(img_nchw, rois, self.roi_size, self.roi_size)
+        if not self.compile_inference:
+            return self._encode_boxes_tail_eager(boxes, labels, sampled)
         key = (
             boxes.dtype,
             boxes.shape,
@@ -336,6 +341,8 @@ class SequenceGeometryEncoder(nn.Module):
             embeds, mask, cls, mx.zeros((B, 1), dtype=mask.dtype)
         )
         pos_embeds = img_pos_embeds[-1]
+        if not self.compile_inference:
+            return self._encode_tail_eager(embeds, mask, feats, pos_embeds), mask
         key = (
             embeds.dtype,
             embeds.shape,
