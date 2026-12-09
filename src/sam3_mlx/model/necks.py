@@ -14,6 +14,7 @@ from typing import TypeAlias
 import mlx.core as mx
 from mlx import nn
 
+from sam3_mlx.mlx_runtime import evaluate_boundary
 from sam3_mlx.model.position_encoding import PositionEmbeddingSine
 from sam3_mlx.model.vitdet import ViT
 from sam3_mlx.precision_layers import AutocastConvTranspose2d
@@ -172,7 +173,7 @@ class Sam3DualViTDetNeck(nn.Module):
             ]
 
     def _apply_heads(
-        self, x_nhwc: mx.array, convs: Sequence[ScaleHead]
+        self, x_nhwc: mx.array, convs: Sequence[ScaleHead], staged: bool
     ) -> tuple[list[mx.array], list[mx.array]]:
         """Apply pyramid heads and produce matching positional encodings."""
         out: list[mx.array] = []
@@ -186,9 +187,11 @@ class Sam3DualViTDetNeck(nn.Module):
                     head_out.dtype
                 )
             )
+            if staged:
+                evaluate_boundary(out[-1], pos[-1])
         return out, pos
 
-    def __call__(self, x: mx.array, *, scalp: int = 0) -> NeckOutput:
+    def __call__(self, x: mx.array, *, scalp: int = 0, staged: bool = False) -> NeckOutput:
         """Run the trunk and the scale heads on an NCHW image batch.
 
         Returns ``(sam3_features, sam3_pos, sam2_features, sam2_pos)``. Each
@@ -196,12 +199,14 @@ class Sam3DualViTDetNeck(nn.Module):
         as ``scale_factors``; ``*_pos`` are matching position encodings in the
         feature dtype. The last two entries are ``None`` unless the interactive
         neck exists. ``scalp`` drops that many trailing levels without running
-        their heads.
+        their heads. With ``staged`` each trunk block and each head is evaluated
+        before the next is built, which lowers peak memory without changing the
+        operations; leave it off inside ``mx.compile``.
         """
-        x = self.trunk(x)
+        x = self.trunk(x, staged=staged)
         keep = len(self.convs) - scalp
-        sam3_out, sam3_pos = self._apply_heads(x, self.convs[:keep])
+        sam3_out, sam3_pos = self._apply_heads(x, self.convs[:keep], staged)
         if self.sam2_convs is None:
             return sam3_out, sam3_pos, None, None
-        sam2_out, sam2_pos = self._apply_heads(x, self.sam2_convs[:keep])
+        sam2_out, sam2_pos = self._apply_heads(x, self.sam2_convs[:keep], staged)
         return sam3_out, sam3_pos, sam2_out, sam2_pos

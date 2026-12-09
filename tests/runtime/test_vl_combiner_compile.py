@@ -21,8 +21,8 @@ class _TinyVisualBackbone(Sam3DualViTDetNeck):
         self.scale = mx.array(2.0)
         self.calls = 0
 
-    def __call__(self, x: mx.array, *, scalp: int = 0) -> NeckOutput:
-        del scalp
+    def __call__(self, x: mx.array, *, scalp: int = 0, staged: bool = False) -> NeckOutput:
+        del scalp, staged
         self.calls += 1
         feature = x * self.scale
         return [feature], [mx.zeros_like(feature)], None, None

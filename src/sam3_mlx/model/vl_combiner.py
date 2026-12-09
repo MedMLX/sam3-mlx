@@ -64,7 +64,7 @@ class SAM3VLBackbone(nn.Module):
         has none).
         """
         if not self._compile_visual:
-            return self._forward_image_eager(samples)
+            return self._forward_image_eager(samples, staged=True)
         key = (samples.dtype, samples.shape)
         compiled = self._compiled_forward_image.get(key)
         if compiled is None:
@@ -72,10 +72,15 @@ class SAM3VLBackbone(nn.Module):
             self._compiled_forward_image[key] = compiled
         return compiled(samples)
 
-    def _forward_image_eager(self, samples: mx.array) -> dict[str, object]:
-        """Run visual feature extraction without graph compilation."""
+    def _forward_image_eager(
+        self, samples: mx.array, staged: bool = False
+    ) -> dict[str, object]:
+        """Run visual feature extraction; ``staged`` evaluates it stage by stage.
+
+        The compiled path traces this function with ``staged`` off.
+        """
         sam3_features, sam3_pos, sam2_features, sam2_pos = self.vision_backbone(
-            samples, scalp=self.scalp
+            samples, scalp=self.scalp, staged=staged
         )
         sam2_output = None
         if sam2_features is not None and sam2_pos is not None:

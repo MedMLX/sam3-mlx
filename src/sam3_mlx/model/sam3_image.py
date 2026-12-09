@@ -27,6 +27,7 @@ import mlx.core as mx
 from mlx import nn
 import numpy as np
 
+from sam3_mlx.mlx_runtime import evaluate_boundary
 from sam3_mlx.model.box_ops import box_cxcywh_to_xyxy
 from sam3_mlx.model.data_misc import FindStage
 from sam3_mlx.model.geometry_encoders import Prompt, SequenceGeometryEncoder
@@ -167,6 +168,7 @@ class Sam3Image(nn.Module):
         prompt_mask: mx.array,
         img_ids: mx.array,
         *fpn: mx.array,
+        staged: bool = False,
     ) -> RawPrediction:
         """Run the fusion encoder, decoder, scorer, box head and mask head.
 
@@ -174,7 +176,10 @@ class Sam3Image(nn.Module):
         level and its position encoding, with ``(H, W)`` = ``feat_size``.
         ``prompt`` / ``prompt_mask`` are the encoded prompt tokens and ``fpn`` the
         NCHW backbone levels for the mask head. Every argument is an array so the
-        function can be passed to ``mx.compile`` with ``feat_size`` bound.
+        function can be passed to ``mx.compile`` with ``feat_size`` bound. With
+        ``staged`` the encoder layers, the decoder output and the mask head's
+        pyramid levels are evaluated before the next is built, which lowers peak
+        memory without changing the operations; the compiled path leaves it off.
         """
         encoder = self.transformer.encoder
         decoder = cast(_Decoder, self.transformer.decoder)
@@ -183,8 +188,11 @@ class Sam3Image(nn.Module):
             src_pos=img_pos,
             prompt=prompt,
             prompt_key_padding_mask=prompt_mask,
+            staged=staged,
         )
         encoder_states = memory["memory"]  # batch-first (B, H*W, C)
+        if staged:
+            evaluate_boundary(encoder_states, memory["pos_embed"])
         query_embed = decoder.query_embed.weight
         tgt = mx.tile(query_embed[None], (encoder_states.shape[0], 1, 1))
         hs, reference_boxes, presence_logits, _ = decoder(
@@ -196,6 +204,8 @@ class Sam3Image(nn.Module):
             feat_size=feat_size,
             return_intermediate=False,
         )
+        if staged:
+            evaluate_boundary(hs, reference_boxes, presence_logits)
         scores = self.dot_prod_scoring(hs, prompt, prompt_mask)
         boxes = mx.sigmoid(
             inverse_sigmoid(reference_boxes) + decoder.bbox_embed(hs)
@@ -207,6 +217,7 @@ class Sam3Image(nn.Module):
             encoder_hidden_states=encoder_states,
             prompt=prompt,
             prompt_mask=prompt_mask,
+            staged=staged,
         )
         raw: RawPrediction = {
             "pred_logits": scores[-1],
@@ -256,7 +267,7 @@ class Sam3Image(nn.Module):
 
         arrays = (img_feat, img_pos, prompt, prompt_mask, img_ids, *fpn)
         if not self.compile_grounding:
-            return self._grounding_core(feat_size, *arrays)
+            return self._grounding_core(feat_size, *arrays, staged=True)
         key = (
             dtype_name(img_feat.dtype),
             feat_size,

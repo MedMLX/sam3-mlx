@@ -26,8 +26,8 @@ Segment objects in images from text, box or point prompts with Meta's SAM 3 in n
 
 | Model | Weights download | Peak MLX memory | Measured on |
 | :--- | ---: | ---: | :--- |
-| `sam3` | 3.4 GB | 5.4 GB | One image at the default 1008-pixel resolution |
-| `sam3`, tracked video | 3.4 GB | 6.0 GB | A tracked video session |
+| `sam3` | 3.4 GB | 4.4 GB | One image at the default 1008-pixel resolution |
+| `sam3`, tracked video | 3.4 GB | 4.7 GB | A tracked video session |
 
 ## Install
 

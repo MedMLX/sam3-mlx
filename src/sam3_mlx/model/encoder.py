@@ -15,6 +15,7 @@ from typing import TypedDict
 import mlx.core as mx
 from mlx import nn
 
+from sam3_mlx.mlx_runtime import evaluate_boundary
 from sam3_mlx.model.bounded_cache import BoundedLRUCache
 from sam3_mlx.model.model_misc import MultiheadAttention, relu
 
@@ -107,8 +108,12 @@ class TransformerEncoderFusion(nn.Module):
         src_pos: mx.array,
         prompt: mx.array,
         prompt_key_padding_mask: mx.array,
+        staged: bool = False,
     ) -> EncoderFusionOutput:
-        """Run encoder fusion without graph compilation."""
+        """Run encoder fusion; ``staged`` evaluates each layer before the next is built.
+
+        The compiled path traces this function with ``staged`` off.
+        """
         output = mx.transpose(src, (1, 0, 2))
         pos_embed = mx.transpose(src_pos, (1, 0, 2))
         prompt = mx.transpose(prompt, (1, 0, 2))
@@ -119,6 +124,8 @@ class TransformerEncoderFusion(nn.Module):
                 memory_key_padding_mask=prompt_key_padding_mask,
                 query_pos=pos_embed,
             )
+            if staged:
+                evaluate_boundary(output)
         return {"memory": output, "pos_embed": pos_embed}
 
     def __call__(
@@ -127,15 +134,20 @@ class TransformerEncoderFusion(nn.Module):
         src_pos: mx.array,
         prompt: mx.array,
         prompt_key_padding_mask: mx.array,
+        staged: bool = False,
     ) -> EncoderFusionOutput:
         """Encode the image level ``src`` against the text ``prompt``.
 
         ``src`` and its position encoding ``src_pos`` are ``(H*W, B, C)``,
         ``prompt`` is ``(L, B, C)`` and ``prompt_key_padding_mask`` ``(B, L)``,
-        True at padding.
+        True at padding. ``staged`` applies to the uncompiled path only: each layer
+        is evaluated before the next is built, which lowers peak memory without
+        changing the operations.
         """
         if not self.compile_inference:
-            return self._forward_eager(src, src_pos, prompt, prompt_key_padding_mask)
+            return self._forward_eager(
+                src, src_pos, prompt, prompt_key_padding_mask, staged
+            )
         key = (
             src.dtype,
             src.shape,

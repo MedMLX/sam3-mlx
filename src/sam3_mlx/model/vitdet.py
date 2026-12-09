@@ -17,6 +17,7 @@ from mlx import nn
 
 from sam3_mlx.resolutions import window_layout_is_exact
 from sam3_mlx.precision_layers import attention, gelu_tanh
+from sam3_mlx.mlx_runtime import evaluate_boundary
 from sam3_mlx.model.bounded_cache import BoundedLRUCache
 from sam3_mlx.model.model_misc import Mlp as _Mlp
 from sam3_mlx.model.rotary_metal import rotary_qk
@@ -458,8 +459,13 @@ class ViT(nn.Module):
             m.weight = mx.ones_like(m.weight)
             m.bias = mx.zeros_like(m.bias)
 
-    def __call__(self, x: mx.array) -> mx.array:
-        """Return the NHWC feature map of an NCHW image batch."""
+    def __call__(self, x: mx.array, *, staged: bool = False) -> mx.array:
+        """Return the NHWC feature map of an NCHW image batch.
+
+        With ``staged`` every block is evaluated before the next is built, so the
+        blocks' temporaries are not alive together. The operations are unchanged.
+        Leave it off inside ``mx.compile``.
+        """
         tokens = self.patch_embed(x)
         if self.pos_embed is not None:
             tokens = tokens + get_abs_pos(
@@ -477,6 +483,8 @@ class ViT(nn.Module):
             height, width = tokens.shape[1], tokens.shape[2]
             if window_size == 0 or not window_layout_is_exact(height, width, window_size):
                 tokens = block(tokens)
+                if staged:
+                    evaluate_boundary(tokens)
                 index += 1
                 continue
             stop = index
@@ -485,6 +493,8 @@ class ViT(nn.Module):
             windowed, pad_hw = window_partition(tokens, window_size)
             for group_index in range(index, stop):
                 windowed = self.blocks[group_index](windowed, windowed=True)
+                if staged:
+                    evaluate_boundary(windowed)
             tokens = window_unpartition(windowed, window_size, pad_hw, (height, width))
             index = stop
         return tokens

@@ -15,6 +15,7 @@ from typing import cast
 import mlx.core as mx
 from mlx import nn
 
+from sam3_mlx.mlx_runtime import evaluate_boundary
 from sam3_mlx.model.bounded_cache import BoundedLRUCache
 from sam3_mlx.model.model_misc import MLP, MultiheadAttention, relu
 
@@ -56,8 +57,12 @@ class PixelDecoder(nn.Module):
             for _ in range(num_upsampling_stages)
         ]
 
-    def __call__(self, feats: list[mx.array]) -> mx.array:
-        """Fuse NHWC levels (highest to lowest resolution) into one NHWC map at the first level's resolution."""
+    def __call__(self, feats: list[mx.array], *, staged: bool = False) -> mx.array:
+        """Fuse NHWC levels (highest to lowest resolution) into one NHWC map at the first level's resolution.
+
+        ``staged`` evaluates each level before the next is built; leave it off
+        inside ``mx.compile``.
+        """
         prev_fpn = feats[-1]
         for layer_idx, curr_fpn in enumerate(feats[-2::-1]):
             current_h, current_w = prev_fpn.shape[1:3]
@@ -70,6 +75,8 @@ class PixelDecoder(nn.Module):
             prev_fpn = self.conv_layers[layer_idx](curr_fpn + upsample(prev_fpn))
             norm = cast(Callable[[mx.array], mx.array], self.norms[layer_idx])
             prev_fpn = relu(norm(prev_fpn))
+            if staged:
+                evaluate_boundary(prev_fpn)
         return prev_fpn
 
 
@@ -114,8 +121,12 @@ class UniversalSegmentationHead(nn.Module):
         prompt: mx.array,
         prompt_mask: mx.array,
         *backbone_feats: mx.array,
+        staged: bool = False,
     ) -> dict[str, mx.array]:
-        """Run segmentation head without graph compilation."""
+        """Run the segmentation head; ``staged`` evaluates the pixel decoder level by level.
+
+        The compiled path traces this function with ``staged`` off.
+        """
         prompt = mx.transpose(prompt, (1, 0, 2))
         attended = self.cross_attend_prompt(
             self.cross_attn_norm(encoder_hidden_states),
@@ -132,9 +143,11 @@ class UniversalSegmentationHead(nn.Module):
         feats.append(
             mx.reshape(memory[:, : height * width], (-1, height, width, memory.shape[-1]))
         )
-        pixel_embed = self.pixel_decoder(feats)
+        pixel_embed = self.pixel_decoder(feats, staged=staged)
 
         instance_embeds = self.instance_seg_head(pixel_embed)
+        if staged:
+            evaluate_boundary(instance_embeds)
         return {
             "pred_masks": self.mask_predictor(obj_queries[-1], instance_embeds),
             "semantic_seg": mx.transpose(
@@ -150,6 +163,7 @@ class UniversalSegmentationHead(nn.Module):
         encoder_hidden_states: mx.array,
         prompt: mx.array,
         prompt_mask: mx.array,
+        staged: bool = False,
     ) -> dict[str, mx.array]:
         """Predict instance masks for the last decoder layer and a semantic map.
 
@@ -158,7 +172,8 @@ class UniversalSegmentationHead(nn.Module):
         image. ``obj_queries`` is ``(L, B, Q, C)`` (decoder outputs per layer).
         ``encoder_hidden_states`` is the encoder memory ``(B, H*W, C)`` on the
         grid of the last backbone level, ``prompt`` the text tokens ``(L, B, C)``
-        and ``prompt_mask`` ``(B, L)``, True at padding.
+        and ``prompt_mask`` ``(B, L)``, True at padding. ``staged`` applies to the
+        uncompiled path only and lowers peak memory without changing the operations.
 
         Returns:
             ``pred_masks`` ``(B, Q, H, W)`` and ``semantic_seg`` ``(B, 1, H, W)``
@@ -166,7 +181,13 @@ class UniversalSegmentationHead(nn.Module):
         """
         if not self.compile_inference:
             return self._forward_eager(
-                obj_queries, image_ids, encoder_hidden_states, prompt, prompt_mask, *backbone_feats
+                obj_queries,
+                image_ids,
+                encoder_hidden_states,
+                prompt,
+                prompt_mask,
+                *backbone_feats,
+                staged=staged,
             )
         key = (
             tuple((feat.dtype, feat.shape) for feat in backbone_feats),

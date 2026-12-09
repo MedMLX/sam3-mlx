@@ -15,13 +15,37 @@ processes after the model is loaded, from 6 counted rounds alternating the three
 
 The process footprint for one image was within 1% across the three settings; a
 further BF16 prompt added 590 MB more than an FP32 one. In FP32, peak MLX memory
-through `medmlx run`, weights included, is 5.4 GB for one image and 6.0 GB for a
+through `medmlx run`, weights included, is 4.4 GB for one image and 4.7 GB for a
 tracked video session.
 
 Peak memory does not depend on the input image size, because every image is
 resized to the 1008-pixel model input: it was the same for a 450×280 CT slice
-and a 2560×2930 radiograph. A tracked video session peaked at the same 6.0 GB
+and a 2560×2930 radiograph. A tracked video session peaked at the same 4.7 GB
 over 24 and 96 frames.
+
+### Staged evaluation
+
+Without `compile=True`, the image path evaluates each trunk block and each
+pyramid head before building the next. The grounding path does the same for
+each fusion-encoder layer, the decoder output and each level of the mask
+head's pixel decoder. The operations are unchanged: raw predictions, masks and
+the prediction record were bit-identical for text, box and point prompts in
+all three precision settings, and so were the 192 output arrays of two tracked
+sessions. The compiled paths are unchanged.
+
+Peak MLX memory, weights included, on the chest X-ray fixture and on the
+24-slice tracked CT session described below:
+
+| Workload | Before | After |
+| :--- | ---: | ---: |
+| One image, `"fp32"` | 5.419 GB | 4.388 GB |
+| One image, `"tf32"` | 5.192 GB | 4.388 GB |
+| One image, `"bf16"` | 3.272 GB | 2.905 GB |
+| Tracked video, `"fp32"`, 24 or 96 frames | 5.871 GB | 4.730 GB |
+
+In FP32, a warm `set_image` took 432 ms before and 441 ms after, and one
+fresh-process `run` of an image 0.74 s before and 0.79 s after. The tracked
+session's wall time did not change beyond run-to-run drift.
 
 ### Where the time goes
 
@@ -91,8 +115,9 @@ resident weights and is the maximum across both sessions in each worker.
 | 4 (default) | After encoding | 5.982 GB | 22.207 s | 21.967 s |
 | 4 (default) | Before encoding | 5.871 GB | 22.203 s | 21.971 s |
 
-Early eviction lowered the peak by 111.5 MB (1.86%) in all six pairs at the
-default capacity. The 97% paired wall-time ratio intervals were 0.9994–1.0049
+These peaks predate [staged evaluation](#staged-evaluation), which lowers each
+by about 1.1 GB. Early eviction lowered the peak by 111.5 MB (1.86%) in all six
+pairs at the default capacity. The 97% paired wall-time ratio intervals were 0.9994–1.0049
 for the first session and 0.9999–1.0006 for the warm session.
 
 Each capacity encoded 24 frames on the first sweep. Re-prompting at frame 0
