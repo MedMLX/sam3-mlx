@@ -13,21 +13,91 @@ and returns persistent track ids.
 from __future__ import annotations
 
 import os
+from collections import OrderedDict
 from collections.abc import Generator, Mapping, Sequence
 from typing import Protocol, TypedDict, cast
 
+import mlx.core as mx
 import numpy as np
 from numpy.typing import NDArray
 from PIL import Image
 
 from sam3_mlx.mlx_runtime import evaluate_boundary
-from sam3_mlx.model.bounded_cache import BoundedLRUCache
 from sam3_mlx.model.io_utils import VideoFrameSource, load_video_frames
 from sam3_mlx.tracking import LOW_SCORE_THRESH, VideoTracker
 
 type ProcessorState = dict[str, object]
 type PromptCoordinates = NDArray[np.float32]
 type PromptLabels = NDArray[np.bool_]
+
+
+def _encoding_bytes(state: ProcessorState) -> int:
+    """Count array payloads once within a frame, including nested feature pyramids.
+
+    The last pyramid level also appears as vision_features. Count shared
+    position grids conservatively per frame, even when they are broadcast views.
+    """
+    seen: set[int] = set()
+
+    def size(value: object) -> int:
+        if id(value) in seen:
+            return 0
+        seen.add(id(value))
+        if isinstance(value, (mx.array, np.ndarray)):
+            return value.nbytes
+        if isinstance(value, Mapping):
+            return sum(size(item) for item in cast(Mapping[str, object], value).values())
+        if isinstance(value, (list, tuple)):
+            return sum(size(item) for item in cast(Sequence[object], value))
+        return 0
+
+    return size(state)
+
+
+class _FrameCache:
+    """Keep the nearest upcoming encodings in a serialized video session."""
+
+    def __init__(self, count: int, budget: int) -> None:
+        self._entries: OrderedDict[int, tuple[ProcessorState, int]] = OrderedDict()
+        self._count = count
+        self._budget = budget
+        self._used = 0
+        self._frame_bytes = 0
+
+    def get(self, index: int) -> ProcessorState | None:
+        if index not in self._entries:
+            return None
+        self._entries.move_to_end(index)
+        return self._entries[index][0]
+
+    def reserve(self, upcoming: range) -> None:
+        """Free space before encoding, using the last frame's size as the estimate."""
+        while self._entries and (
+            len(self._entries) >= self._count or self._used + self._frame_bytes > self._budget
+        ):
+            # Prefer the oldest frame outside this pass. If all are needed,
+            # drop the one furthest away in the actual propagation direction.
+            victim = next(iter(self._entries))
+            if victim in upcoming:
+                victim = max(
+                    self._entries,
+                    key=lambda i: upcoming.index(i) if i in upcoming else len(upcoming),
+                )
+            self._used -= self._entries.pop(victim)[1]
+
+    def store(self, index: int, state: ProcessorState, upcoming: range) -> None:
+        """Check the actual payload, leaving an oversized encoding transient."""
+        size = _encoding_bytes(state)
+        if size > self._budget:
+            return
+        self._frame_bytes = size
+        self.reserve(upcoming)
+        self._entries[index] = state, size
+        self._used += size
+
+    def clear(self) -> None:
+        self._entries.clear()
+        self._frame_bytes = self._used = 0
 
 
 class VideoOutputs(TypedDict):
@@ -99,7 +169,7 @@ class VideoInferenceState(TypedDict):
     orig_height: int
     orig_width: int
     processor: _ImageProcessor
-    frame_feature_cache: BoundedLRUCache[int, ProcessorState]
+    frame_feature_cache: _FrameCache
     text_prompt: str | None
     box_prompt: PromptCoordinates | None
     box_labels: PromptLabels | None
@@ -148,6 +218,8 @@ class Sam3VideoInference:
             resolution=..., confidence_threshold=...)``; defaults to
             ``Sam3Processor``.
         frame_feature_cache_size: Number of frame encodings kept per session.
+        frame_feature_cache_bytes: Maximum retained array payload per session.
+            Encodings larger than this budget run without entering the cache.
 
     Raises:
         ValueError: For an invalid cache size or threshold.
@@ -160,6 +232,7 @@ class Sam3VideoInference:
         confidence_threshold: float = 0.5,
         processor_factory: ProcessorFactory | None = None,
         frame_feature_cache_size: int = 4,
+        frame_feature_cache_bytes: int = 1 << 30,
     ) -> None:
         """Configure independent-frame inference and its bounded feature cache."""
         self.image_model = image_model
@@ -171,6 +244,9 @@ class Sam3VideoInference:
         self.frame_feature_cache_size = _validate_frame_feature_cache_size(
             frame_feature_cache_size
         )
+        if type(frame_feature_cache_bytes) is not int or frame_feature_cache_bytes < 1:
+            raise ValueError("frame_feature_cache_bytes must be a positive integer.")
+        self.frame_feature_cache_bytes = frame_feature_cache_bytes
 
     def init_state(
         self,
@@ -195,7 +271,9 @@ class Sam3VideoInference:
             "orig_height": frames.orig_height,
             "orig_width": frames.orig_width,
             "processor": processor,
-            "frame_feature_cache": BoundedLRUCache(self.frame_feature_cache_size),
+            "frame_feature_cache": _FrameCache(
+                self.frame_feature_cache_size, self.frame_feature_cache_bytes,
+            ),
             "text_prompt": None,
             "box_prompt": None,
             "box_labels": None,
@@ -317,17 +395,20 @@ class Sam3VideoInference:
             IndexError: If the start frame is out of range.
         """
         tracker = inference_state["tracker"]
-        for frame_idx in self._get_processing_order(
+        order = self._get_processing_order(
             inference_state,
             start_frame_idx=start_frame_idx,
             max_frame_num_to_track=max_frame_num_to_track,
             reverse=reverse,
-        ):
+        )
+        for offset, frame_idx in enumerate(order):
+            upcoming = order[offset + 1 :]
             if tracker is None:
                 yield frame_idx, self._run_frame_prompt(
                     inference_state=inference_state,
                     frame_idx=frame_idx,
                     output_prob_thresh=output_prob_thresh,
+                    upcoming=upcoming,
                 )
                 continue
             threshold = self._output_threshold(output_prob_thresh)
@@ -335,6 +416,7 @@ class Sam3VideoInference:
                 inference_state=inference_state,
                 frame_idx=frame_idx,
                 output_prob_thresh=min(threshold, LOW_SCORE_THRESH),
+                upcoming=upcoming,
             )
             yield frame_idx, _track_outputs(
                 tracker,
@@ -376,10 +458,11 @@ class Sam3VideoInference:
         inference_state: VideoInferenceState,
         frame_idx: int,
         output_prob_thresh: float | None,
+        upcoming: range = range(0),
     ) -> VideoOutputs:
         """Segment one frame with the session's text, box and point prompts."""
         processor = inference_state["processor"]
-        frame_state = self._frame_image_state(inference_state, frame_idx)
+        frame_state = self._frame_image_state(inference_state, frame_idx, upcoming)
         text_prompt = inference_state["text_prompt"]
         if text_prompt is not None:
             frame_state = processor.set_text_prompt(
@@ -420,25 +503,22 @@ class Sam3VideoInference:
         return _validate_threshold(output_prob_thresh)
 
     def _frame_image_state(
-        self, inference_state: VideoInferenceState, frame_idx: int,
+        self, inference_state: VideoInferenceState, frame_idx: int, upcoming: range,
     ) -> ProcessorState:
         """Return a copy of the frame's cached image state, encoding the frame on a miss.
 
         The top-level dictionary and its ``backbone_out`` mapping are copied, so
         prompts never change the cached encoding; nested values are shared. A failed
-        encoding does not insert a cache entry, though a full cache has already
-        dropped its least recently used one.
+        encoding does not insert a cache entry. The cache reserves room before
+        encoding to avoid holding an extra pyramid during the backbone pass.
         """
         cache = inference_state["frame_feature_cache"]
         encoded = cache.get(frame_idx)
         if encoded is None:
             frame = inference_state["frames"][frame_idx]
-            # Drop the encoding this insertion would evict before encoding, so a
-            # full cache never holds one more encoding (~110 MB at 1008 px) than
-            # its size while the backbone runs.
-            cache.reserve()
+            cache.reserve(upcoming)
             encoded = inference_state["processor"].set_image(frame)
-            cache[frame_idx] = encoded
+            cache.store(frame_idx, encoded, upcoming)
         frame_state = dict(encoded)
         if "backbone_out" in frame_state:
             frame_state["backbone_out"] = dict(

@@ -3,6 +3,7 @@ from __future__ import annotations
 from tests._images import chest_frame
 
 import numpy as np
+import pytest
 from PIL import Image
 
 import sam3_mlx
@@ -72,3 +73,60 @@ def test_selected_frame_uses_bounded_lru_for_backbone_features() -> None:
     assert len(set_image_calls) == 4
     predictor.add_prompt(session_id, frame_idx=2, text="object")
     assert len(set_image_calls) == 5
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_revisiting_a_range_keeps_the_nearest_upcoming_encodings(reverse: bool) -> None:
+    """A jump across two misses must not evict the entire overlapping range."""
+    encoded: list[int] = []
+
+    class CountingProcessor(FakeImageProcessor):
+        def set_image(self, image: object) -> dict[str, object]:
+            assert isinstance(image, Image.Image)
+            pixel = image.getpixel((0, 0))
+            assert isinstance(pixel, tuple)
+            encoded.append(int(pixel[0]))
+            return super().set_image(image)
+
+    predictor = sam3_mlx.build_sam3_predictor(
+        image_model=object(), processor_factory=CountingProcessor, frame_feature_cache_size=4,
+    )
+    session = predictor.start_session(_frames(7))["session_id"]
+    seed = 3 if reverse else 2
+    direction = "backward" if reverse else "forward"
+    predictor.add_prompt(session, frame_idx=seed, text="object")
+    list(predictor.propagate_in_video(session, direction, seed, 3))
+    output = list(predictor.propagate_in_video(
+        session, direction, 6 if reverse else 0, 6 if reverse else 5,
+    ))
+    assert [item["frame_index"] for item in output] == (
+        list(range(5, -1, -1)) if reverse else list(range(6))
+    )
+    assert encoded == ([3, 2, 1, 0, 5, 4, 0] if reverse else [2, 3, 4, 5, 0, 1, 5])
+
+
+@pytest.mark.parametrize(("slots", "expected"), [(0, 4), (1, 3), (2, 2)])
+def test_video_cache_honors_array_bytes_and_shared_pyramid_levels(
+    slots: int, expected: int,
+) -> None:
+    """An oversized frame still predicts, and aliased feature arrays count only once."""
+    calls: list[object] = []
+
+    class PyramidProcessor(FakeImageProcessor):
+        def set_image(self, image: object) -> dict[str, object]:
+            calls.append(image)
+            state = super().set_image(image)
+            level = np.ones(128, dtype=np.float32)
+            state["backbone_out"] = {"backbone_fpn": [level], "vision_features": level}
+            return state
+
+    frame_bytes = FRAME_SIZE[0] * FRAME_SIZE[1] + (4 + 1 + 128) * 4
+    predictor = sam3_mlx.build_sam3_predictor(
+        image_model=object(), processor_factory=PyramidProcessor,
+        frame_feature_cache_bytes=max(1, slots * frame_bytes),
+    )
+    session = predictor.start_session(_frames(2))["session_id"]
+    for index in (0, 0, 1, 0):
+        out = predictor.add_prompt(session, frame_idx=index, text="object")
+        np.testing.assert_array_equal(out["outputs"]["out_obj_ids"], [0])
+    assert len(calls) == expected

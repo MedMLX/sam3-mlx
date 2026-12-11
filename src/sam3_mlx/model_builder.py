@@ -51,6 +51,7 @@ class Sam3PredictorOptions(TypedDict, total=False):
     confidence_threshold: float
     processor_factory: ProcessorFactory | None
     frame_feature_cache_size: int
+    frame_feature_cache_bytes: int
 
 
 def default_bpe_path() -> str:
@@ -234,6 +235,7 @@ def build_sam3_video_predictor(
     load_from_HF: bool = True,
     processor_factory: ProcessorFactory | None = None,
     frame_feature_cache_size: int = 4,
+    frame_feature_cache_bytes: int = 1 << 30,
     precision: str = "fp32",
 ) -> Sam3VideoPredictor:
     """Build the selected-frame SAM 3 video predictor.
@@ -255,6 +257,7 @@ def build_sam3_video_predictor(
             confidence_threshold=confidence_threshold,
             processor_factory=processor_factory,
             frame_feature_cache_size=frame_feature_cache_size,
+            frame_feature_cache_bytes=frame_feature_cache_bytes,
             precision=precision,
         )
     )
@@ -271,6 +274,7 @@ def build_sam3_video_model(
     processor_factory: ProcessorFactory | None = None,
     frame_feature_cache_size: int = 4,
     precision: str = "fp32",
+    frame_feature_cache_bytes: int = 1 << 30,
 ) -> Sam3VideoInference:
     """Wrap an image model for independent, bounded-memory frame inference.
 
@@ -282,7 +286,8 @@ def build_sam3_video_model(
     size, ``confidence_threshold`` the default score threshold,
     ``processor_factory`` builds each session's image processor (default
     ``Sam3Processor``) and ``frame_feature_cache_size`` bounds the frame encodings
-    kept per session.
+    kept per session. ``frame_feature_cache_bytes`` limits their retained array
+    payload to 1 GiB by default.
 
     Raises:
         ValueError: If both ``checkpoint_path`` and ``image_model`` are given.
@@ -304,6 +309,7 @@ def build_sam3_video_model(
         confidence_threshold=confidence_threshold,
         processor_factory=processor_factory,
         frame_feature_cache_size=frame_feature_cache_size,
+        frame_feature_cache_bytes=frame_feature_cache_bytes,
     )
 
 
