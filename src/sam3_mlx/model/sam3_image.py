@@ -28,6 +28,7 @@ from mlx import nn
 import numpy as np
 
 from sam3_mlx.mlx_runtime import evaluate_boundary
+from sam3_mlx.model.bounded_cache import weak_method
 from sam3_mlx.model.box_ops import box_cxcywh_to_xyxy
 from sam3_mlx.model.data_misc import FindStage
 from sam3_mlx.model.geometry_encoders import Prompt, SequenceGeometryEncoder
@@ -278,12 +279,13 @@ class Sam3Image(nn.Module):
         )
         compiled = self._compiled_predict_raw.get(key)
         if compiled is None:
+            bound_feat_size = feat_size
 
-            def core(*core_arrays: mx.array) -> RawPrediction:
+            def core(target: Sam3Image, *core_arrays: mx.array) -> RawPrediction:
                 """Run the grounding core for this key's feature-grid size."""
-                return self._grounding_core(feat_size, *core_arrays)
+                return target._grounding_core(bound_feat_size, *core_arrays)
 
-            compiled = mx.compile(core, inputs=self.state)
+            compiled = mx.compile(weak_method(self, core), inputs=self.state)
             self._compiled_predict_raw[key] = compiled
         return compiled(*arrays)
 

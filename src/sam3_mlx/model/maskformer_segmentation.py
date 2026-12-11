@@ -16,7 +16,7 @@ import mlx.core as mx
 from mlx import nn
 
 from sam3_mlx.mlx_runtime import evaluate_boundary
-from sam3_mlx.model.bounded_cache import BoundedLRUCache
+from sam3_mlx.model.bounded_cache import BoundedLRUCache, weak_method
 from sam3_mlx.model.model_misc import MLP, MultiheadAttention, relu
 
 # MLX exports einsum without operand types.
@@ -204,7 +204,7 @@ class UniversalSegmentationHead(nn.Module):
         )
         compiled = self._compiled_forward.get(key)
         if compiled is None:
-            compiled = mx.compile(self._forward_eager, inputs=self.state)
+            compiled = mx.compile(weak_method(self, type(self)._forward_eager), inputs=self.state)
             self._compiled_forward[key] = compiled
         return compiled(
             obj_queries,

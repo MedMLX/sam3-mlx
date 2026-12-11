@@ -87,11 +87,15 @@ def attention(
     same way).
     """
     dtype = query.dtype
-    if dtype == mx.bfloat16:
+    head_dim = query.shape[-1]
+    if dtype == mx.bfloat16 and (
+        head_dim < _FUSED_MIN_HEAD_DIM or query.shape[-2] <= _VECTOR_MAX_QUERY_LENGTH
+    ):
         query, key, value = (x.astype(mx.float32) for x in (query, key, value))
         if mask is not None and mask.dtype != mx.bool_:
             mask = mask.astype(mx.float32)
-    head_dim = query.shape[-1]
+    elif mask is not None and mask.dtype != mx.bool_ and mask.dtype != dtype:
+        mask = mask.astype(dtype)
     if (
         mask is None
         and query.dtype == mx.float32

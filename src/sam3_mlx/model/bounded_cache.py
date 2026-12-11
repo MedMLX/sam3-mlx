@@ -3,11 +3,30 @@
 from __future__ import annotations
 
 from collections import OrderedDict
+from collections.abc import Callable
 from threading import Lock
-from typing import Generic, Hashable, TypeVar
+from typing import Concatenate, Generic, Hashable, ParamSpec, TypeVar
+import weakref
 
 K = TypeVar("K", bound=Hashable)
 V = TypeVar("V")
+T = TypeVar("T")
+P = ParamSpec("P")
+R = TypeVar("R")
+
+
+def weak_method(owner: T, fn: Callable[Concatenate[T, P], R]) -> Callable[P, R]:
+    """Bind ``fn`` to ``owner`` through a weak reference so cached compiled graphs cannot cycle."""
+    owner_name = type(owner).__name__
+    ref = weakref.ref(owner)
+
+    def _call(*args: P.args, **kwargs: P.kwargs) -> R:
+        target = ref()
+        if target is None:
+            raise ReferenceError(f"{owner_name} has been garbage collected")
+        return fn(target, *args, **kwargs)
+
+    return _call
 
 
 class BoundedLRUCache(Generic[K, V]):

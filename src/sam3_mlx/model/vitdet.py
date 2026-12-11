@@ -38,13 +38,7 @@ class Mlp(_Mlp):
         """Apply the MLP, preserving the fused BF16 linear and GELU rounding boundary."""
         if self.fc1.weight.dtype != mx.bfloat16:
             return super().__call__(x)
-        # cuBLASLt applies tanh GELU to the FP32 accumulator before BF16 storage.
-        x = x.astype(mx.bfloat16).astype(mx.float32) @ self.fc1.weight.astype(mx.float32).T
-        bias = self.fc1.bias
-        assert bias is not None  # ViT MLPs always have biases.
-        x = x + bias.astype(mx.float32)
-        x = gelu_tanh(x).astype(mx.bfloat16)
-        return self.fc2(x)
+        return self.fc2(gelu_tanh(self.fc1(x).astype(mx.float32)).astype(mx.bfloat16))
 
 
 def polar(a: mx.array, b: mx.array) -> mx.array:
