@@ -13,7 +13,7 @@ from collections.abc import Callable
 import mlx.core as mx
 from mlx import nn
 
-from sam3_mlx.model.bounded_cache import BoundedLRUCache
+from sam3_mlx.model.bounded_cache import BoundedLRUCache, weak_method
 from sam3_mlx.model.necks import Sam3DualViTDetNeck
 from sam3_mlx.model.text_encoder_ve import VETextEncoder
 
@@ -68,7 +68,9 @@ class SAM3VLBackbone(nn.Module):
         key = (samples.dtype, samples.shape)
         compiled = self._compiled_forward_image.get(key)
         if compiled is None:
-            compiled = mx.compile(self._forward_image_eager, inputs=self.state)
+            compiled = mx.compile(
+                weak_method(self, type(self)._forward_image_eager), inputs=self.state
+            )
             self._compiled_forward_image[key] = compiled
         return compiled(samples)
 

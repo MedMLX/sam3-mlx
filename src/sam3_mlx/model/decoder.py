@@ -15,7 +15,7 @@ from collections.abc import Callable
 import mlx.core as mx
 from mlx import nn
 
-from sam3_mlx.model.bounded_cache import BoundedLRUCache
+from sam3_mlx.model.bounded_cache import BoundedLRUCache, weak_method
 from sam3_mlx.model.box_ops import box_cxcywh_to_xyxy
 from sam3_mlx.model.model_misc import (
     MLP,
@@ -176,10 +176,10 @@ class TransformerDecoder(nn.Module):
         deltas_x = _log_scale(mx.reshape(deltas_x, (bs, num_queries, -1, 2)))
 
         presence_row = [(0, 0), (1, 0), (0, 0), (0, 0)]
-        deltas_y = mx.pad(self.boxRPB_embed_y(deltas_y), presence_row)  # B, 1+nq, H, nh
-        deltas_x = mx.pad(self.boxRPB_embed_x(deltas_x), presence_row)  # B, 1+nq, W, nh
-        rpb = mx.expand_dims(deltas_y, axis=3) + mx.expand_dims(deltas_x, axis=2)
-        return mx.transpose(rpb.flatten(2, 3), (0, 3, 1, 2))
+        deltas_y = mx.transpose(mx.pad(self.boxRPB_embed_y(deltas_y), presence_row), (0, 3, 1, 2))
+        deltas_x = mx.transpose(mx.pad(self.boxRPB_embed_x(deltas_x), presence_row), (0, 3, 1, 2))
+        rpb = mx.expand_dims(deltas_y, axis=4) + mx.expand_dims(deltas_x, axis=3)
+        return rpb.flatten(3, 4)
 
     def __call__(
         self,
@@ -236,13 +236,14 @@ class TransformerDecoder(nn.Module):
             bound_return_intermediate = bool(return_intermediate)
 
             def _run(
+                target: TransformerDecoder,
                 t: mx.array,
                 m: mx.array,
                 p: mx.array,
                 mt: mx.array,
                 tm: mx.array,
             ) -> tuple[mx.array, mx.array, mx.array, mx.array]:
-                return self._forward_eager(
+                return target._forward_eager(
                     t,
                     m,
                     p,
@@ -252,7 +253,7 @@ class TransformerDecoder(nn.Module):
                     return_intermediate=bound_return_intermediate,
                 )
 
-            compiled = mx.compile(_run, inputs=self.state)
+            compiled = mx.compile(weak_method(self, _run), inputs=self.state)
             self._compiled_forward[key] = compiled
         return compiled(tgt, memory, pos, memory_text, text_attention_mask)
 
