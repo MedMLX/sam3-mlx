@@ -17,9 +17,10 @@ import mlx.core as mx
 from mlx import nn
 import numpy as np
 
-from sam3_mlx.mlx_runtime import to_numpy
-from sam3_mlx.model.data_misc import interpolate
-from sam3_mlx.perflib.connected_components import connected_components
+from sam3_mlx.mlx_runtime import scalar_int, to_numpy
+from sam3_mlx.model.data_misc import interpolate, resize_binary
+from sam3_mlx.model.prompt_state import prompt_values
+from sam3_mlx.perflib.small_components import small_components
 from sam3_mlx.sam.mask_decoder import MaskDecoder
 from sam3_mlx.sam.prompt_encoder import (
     EMBED_DIM,
@@ -85,11 +86,12 @@ class SAM3InteractiveImagePredictor(nn.Module):
             original_size: ``(height, width)`` of the original image.
             point_coords: ``(N, 2)`` (x, y) points, or ``(B, N, 2)`` for ``B``
                 prompt sets.
-            point_labels: ``(N,)`` or ``(B, N)`` labels, 1 for foreground and 0 for
-                background; required with ``point_coords``.
+            point_labels: ``(N,)`` or ``(B, N)`` labels matching ``point_coords``.
+                Use 1 for foreground, 0 for background and -1 for padding.
             box: ``(4,)`` box (x0, y0, x1, y1), or ``(B, 4)``.
             mask_input: Low-resolution mask logits ``(1, 288, 288)`` or
                 ``(B, 1, 288, 288)``, typically from a previous call's third output.
+                A single mask applies to every prompt set.
             multimask_output: Return three candidate masks instead of one.
             return_logits: Return mask logits instead of thresholded masks.
             normalize_coords: Coordinates are original-image pixels; with False
@@ -104,8 +106,39 @@ class SAM3InteractiveImagePredictor(nn.Module):
             leading ``B`` axis.
 
         Raises:
-            ValueError: The features do not have the interactive geometry or hold
-                more than one image, or ``point_coords`` lacks ``point_labels``.
+            ValueError: Invalid feature geometry, misaligned prompt sets,
+                malformed labels, or nonfinite prompts or predictions.
+        """
+        low_res_masks, scores = self.predict_low_res(
+            backbone_fpn, original_size, point_coords=point_coords, point_labels=point_labels,
+            box=box, mask_input=mask_input, multimask_output=multimask_output,
+            normalize_coords=normalize_coords,
+        )
+        masks = postprocess_masks(low_res_masks, original_size, binary=not return_logits)
+        return (
+            _prediction_to_numpy(masks),
+            _prediction_to_numpy(scores),
+            _prediction_to_numpy(mx.clip(low_res_masks, -32.0, 32.0)),
+        )
+
+    def predict_low_res(
+        self,
+        backbone_fpn: Sequence[mx.array],
+        original_size: tuple[int, int],
+        *,
+        point_coords: np.ndarray | None = None,
+        point_labels: np.ndarray | None = None,
+        box: np.ndarray | None = None,
+        mask_input: np.ndarray | mx.array | None = None,
+        multimask_output: bool = True,
+        normalize_coords: bool = True,
+    ) -> tuple[mx.array, mx.array]:
+        """Decode prompts as in ``predict`` and keep the candidates on the model grid.
+
+        Returns unclipped logits (B, C, 288, 288) and predicted IoU (B, C).
+        Each mask is independent during hole filling and resizing, so a caller
+        returning only one mask can select it before either operation. A prior
+        mask can stay on the device as FP32 logits between edits.
         """
         if len(backbone_fpn) != 3 or [
             tuple(level.shape[-2:]) for level in backbone_fpn
@@ -117,11 +150,10 @@ class SAM3InteractiveImagePredictor(nn.Module):
                 f"image with Sam3Processor(model, resolution={INPUT_IMAGE_SIZE})."
             )
         feat_s0, feat_s1, image_embed = backbone_fpn
-        if image_embed.shape[0] != 1:
-            raise ValueError(
-                "Interactive prediction takes one image; got features for "
-                f"{image_embed.shape[0]}."
-            )
+        if any(level.ndim != 4 or level.shape[0] != 1 for level in backbone_fpn):
+            raise ValueError("Interactive prediction takes NCHW features for one image.")
+        if min(original_size) < 1:
+            raise ValueError("Interactive prediction requires positive image dimensions.")
         model = self.model
         # SAM runs here without memory, so the no-memory embedding is added.
         image_embed = image_embed + mx.reshape(model.no_mem_embed, (1, -1, 1, 1))
@@ -130,9 +162,19 @@ class SAM3InteractiveImagePredictor(nn.Module):
         )
         masks_prompt = None
         if mask_input is not None:
-            masks_prompt = mx.array(mask_input, dtype=mx.float32)
-            if masks_prompt.ndim == 3:
-                masks_prompt = masks_prompt[None]
+            if isinstance(mask_input, mx.array):
+                if mask_input.dtype != mx.float32 or not scalar_int(mx.all(mx.isfinite(mask_input))):
+                    raise ValueError("Device mask_input must contain finite float32 logits")
+                logits = mask_input
+            else:
+                logits = mx.array(prompt_values(mask_input, "mask_input"), dtype=mx.float32)
+            if logits.ndim == 3:
+                logits = logits[None]
+            if not logits.size or logits.shape[1:] != (1, *FEATURE_SIZES[0]):
+                raise ValueError("mask_input must have shape (1, 288, 288) or (B, 1, 288, 288)")
+            if points is not None and logits.shape[0] not in (1, points[0].shape[0]):
+                raise ValueError("mask_input must have one mask or one per prompt set")
+            masks_prompt = logits
         sparse_embeddings, dense_embeddings = model.sam_prompt_encoder(
             points, masks_prompt
         )
@@ -144,15 +186,10 @@ class SAM3InteractiveImagePredictor(nn.Module):
             (feat_s0, feat_s1),
             multimask_output,
         )
-        masks = postprocess_masks(low_res_masks, original_size)
-        if not return_logits:
-            masks = masks > _MASK_THRESHOLD
-        low_res_masks = mx.clip(low_res_masks, -32.0, 32.0)
-        return (
-            _prediction_to_numpy(masks),
-            _prediction_to_numpy(scores),
-            _prediction_to_numpy(low_res_masks),
-        )
+        # Thresholding masks and clipping refinement logits can hide a failed decode.
+        if not scalar_int(mx.all(mx.isfinite(low_res_masks)) & mx.all(mx.isfinite(scores))):
+            raise ValueError("SAM 3 returned non-finite interactive predictions")
+        return low_res_masks, scores
 
 
 def _prompt_points(
@@ -164,46 +201,67 @@ def _prompt_points(
 ) -> tuple[mx.array, mx.array] | None:
     """Return model-input point coordinates and labels, boxes first as corners 2 and 3."""
 
-    def model_pixels(coords: mx.array) -> mx.array:
+    def model_pixels(values: np.ndarray) -> mx.array:
+        if not normalize_coords and ((values < 0).any() or (values > 1).any()):
+            raise ValueError("Normalized prompt coordinates must be in [0, 1]")
+        coords = mx.array(values, dtype=mx.float32)
         if normalize_coords:
             height, width = original_size
             coords = coords / mx.array([width, height], dtype=mx.float32)
         return coords * INPUT_IMAGE_SIZE
 
     points: tuple[mx.array, mx.array] | None = None
+    if point_coords is None and point_labels is not None:
+        raise ValueError("point_labels require point_coords")
     if point_coords is not None:
         if point_labels is None:
             raise ValueError("point_labels must be supplied with point_coords.")
-        coords = model_pixels(mx.array(point_coords, dtype=mx.float32))
-        labels = mx.array(point_labels, dtype=mx.int32)
+        xy = prompt_values(point_coords, "point_coords")
+        if xy.ndim not in (2, 3) or xy.shape[-1] != 2:
+            raise ValueError("point_coords must have shape (N, 2) or (B, N, 2)")
+        raw_labels = np.asarray(point_labels)
+        if raw_labels.shape != xy.shape[:-1]:
+            raise ValueError("point_labels must match point_coords with one label per point")
+        if raw_labels.dtype.kind not in "biuf" or not np.isin(raw_labels, (-1, 0, 1)).all():
+            raise ValueError("point_labels must be 0, 1 or -1 for padding")
+        coords = model_pixels(xy)
+        labels = mx.array(raw_labels, dtype=mx.int32)
         if coords.ndim == 2:
             coords, labels = coords[None], labels[None]
         points = (coords, labels)
     if box is not None:
-        corners = model_pixels(mx.reshape(mx.array(box, dtype=mx.float32), (-1, 2, 2)))
+        boxes = prompt_values(box, "box")
+        if boxes.ndim not in (1, 2) or boxes.shape[-1] != 4:
+            raise ValueError("box must have shape (4,) or (B, 4)")
+        fp32 = boxes.astype(np.float32, copy=False)
+        if (fp32[..., 2:] <= fp32[..., :2]).any():
+            raise ValueError("box must have positive width and height")
+        corners = model_pixels(boxes.reshape(-1, 2, 2))
         corner_labels = mx.broadcast_to(
             mx.array([[2, 3]], dtype=mx.int32), (corners.shape[0], 2)
         )
         if points is not None:
+            if corners.shape[0] != points[0].shape[0]:
+                raise ValueError("box and point_coords must have the same number of prompt sets")
             corners = mx.concat([corners, points[0]], axis=1)
             corner_labels = mx.concat([corner_labels, points[1]], axis=1)
         points = (corners, corner_labels)
     return points
 
 
-def postprocess_masks(mask_logits: mx.array, original_size: tuple[int, int]) -> mx.array:
+def postprocess_masks(
+    mask_logits: mx.array, original_size: tuple[int, int], *, binary: bool = False,
+) -> mx.array:
     """Fill small holes in ``(B, C, h, w)`` mask logits and resize them to ``original_size``.
 
     Background regions (logit at most 0) of at most 256 low-resolution pixels,
     including those touching the border, are set to logit 10 before the
-    bilinear resize.
+    bilinear resize. The binary path thresholds at zero during resizing.
     """
-    flat = mx.reshape(mask_logits, (-1, 1, *mask_logits.shape[-2:]))
-    labels, areas = connected_components((flat <= _MASK_THRESHOLD).astype(mx.uint8))
-    is_hole = (labels > 0) & (areas <= _MAX_HOLE_AREA)
-    mask_logits = mx.where(
-        mx.reshape(is_hole, mask_logits.shape), _MASK_THRESHOLD + 10.0, mask_logits
-    )
+    is_hole = small_components(mask_logits <= _MASK_THRESHOLD, _MAX_HOLE_AREA)
+    mask_logits = mx.where(is_hole, _MASK_THRESHOLD + 10.0, mask_logits)
+    if binary:
+        return resize_binary(mask_logits, original_size, sigmoid=False)
     return interpolate(mask_logits, size=original_size)
 
 

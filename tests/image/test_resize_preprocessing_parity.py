@@ -6,7 +6,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import cast
 
-from hypothesis import given, settings, strategies as st
+from hypothesis import example, given, settings, strategies as st
 import numpy as np
 import numpy.typing as npt
 from PIL import Image
@@ -47,6 +47,7 @@ def test_real_image_resize_matches_torchvision_exactly() -> None:
     y=st.integers(0, 100),
 )
 @settings(max_examples=30, deadline=None)
+@example(height=66, width=2, resolution=42, x=0, y=1)
 def test_resize_preserves_uint8_contract_across_random_aspect_ratios(
     height: int, width: int, resolution: int, x: int, y: int
 ) -> None:

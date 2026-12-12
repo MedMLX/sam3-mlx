@@ -11,7 +11,7 @@ import sys
 import warnings
 from importlib.metadata import entry_points
 from pathlib import Path
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from typing import TYPE_CHECKING, TypedDict, cast
 
 import numpy as np
@@ -24,6 +24,7 @@ from medmlx_core.errors import (
     ModelExecutionError,
 )
 from medmlx_core.outputs import validate_outputs
+from medmlx_core.timing import collect_stages
 from PIL import Image
 
 from sam3_mlx import medmlx
@@ -89,11 +90,19 @@ def test_entry_point_declaration_signature_and_lazy_public_api() -> None:
     assert len(declared) == 1
     assert next(iter(declared)).load() is medmlx.MODEL
     assert set(medmlx.MODEL) == {
-        "id", "label", "task", "run", "summary", "peak_memory_gb", "example_arguments",
+        "id",
+        "label",
+        "task",
+        "run",
+        "cohort",
+        "validate_arguments",
+        "summary",
+        "peak_memory_gb",
+        "example_arguments",
     }
     assert medmlx.MODEL["id"] == "sam3"
     assert medmlx.MODEL["task"] == "segmentation"
-    assert medmlx.MODEL["run"] == "sam3_mlx.medmlx:run"
+    assert medmlx.MODEL.get("run") == "sam3_mlx.medmlx:run"
 
     parameters = inspect.signature(medmlx.run).parameters
     assert list(parameters) == [
@@ -111,6 +120,9 @@ def test_entry_point_declaration_signature_and_lazy_public_api() -> None:
         "frame_index",
         "weights_path",
         "precision",
+        "mode",
+        "interactive_weights_path",
+        "save_union_mask",
     ]
     assert all(item.kind is inspect.Parameter.KEYWORD_ONLY for item in parameters.values())
     assert parameters["overwrite"].default is False
@@ -128,8 +140,11 @@ class BlockModels:
 sys.meta_path.insert(0, BlockModels())
 import sam3_mlx
 from sam3_mlx import medmlx
+from sam3_mlx.runner_inputs import validate_arguments
 assert medmlx.MODEL['id'] == 'sam3'
 assert sam3_mlx.run is medmlx.run
+validate_arguments(image_path="input.png", output_dir="out", mode="interactive",
+                   point_xy_normalized=[0.5, 0.5])
 assert not {'mlx', 'torch', 'monai'} & {n.split('.')[0] for n in sys.modules}
 """,
         ],
@@ -183,14 +198,30 @@ def test_conflicting_or_incomplete_requests_are_rejected(
     [
         ("prompt", ""),  # empty
         ("overwrite", "no"),  # wrong type
+        ("save_union_mask", "no"),
         ("box_cxcywh_normalized", [0.1, 0.1, 0.1]),  # wrong length
         ("box_cxcywh_normalized", [1.5, 0.1, 0.1, 0.1]),  # outside the normalized range
         ("box_cxcywh_normalized", [0.1, 0.1, 0.0, 0.1]),  # degenerate box
+        ("box_cxcywh_normalized", [0.5, 0.5, 1e-50, 0.1]),  # rounds to zero in FP32
         ("box_cxcywh_normalized", [0.5, 0.5, 1.5, 0.2]),  # width outside the normalized range
         ("box_cxcywh_normalized", [0.5, 0.5, 0.2, float("nan")]),  # not finite
         ("confidence_threshold", True),  # bool is not a number
+        ("confidence_threshold", 10**400),  # reject before narrowing to float
         ("resolution", 10),  # not a multiple of the patch size
         ("frame_index", -1),  # negative index
+        ("image_path", ""),
+        ("image_path", 0),
+        ("output_dir", " "),
+        ("weights_path", ""),
+        ("point_xy_normalized", b"\x01\x00"),
+        ("point_xy_normalized", []),
+        ("point_xy_normalized", [[0.1, 0.2], [0.4]]),
+        ("point_xy_normalized", [[0.5, 0.1], [float("inf"), 0.2]]),
+        ("point_label", [True]),
+        ("mode", "unknown"),
+        ("mode", "interactive"),  # incompatible text prompt
+        ("interactive_weights_path", "unused"),
+        ("precision", "fp16"),
     ],
 )
 def test_bad_controls_are_rejected_before_touching_the_filesystem_or_mlx(
@@ -203,6 +234,18 @@ def test_bad_controls_are_rejected_before_touching_the_filesystem_or_mlx(
     with pytest.raises(InvalidInputError):
         medmlx.run(**arguments)
     assert not Path(arguments["output_dir"]).exists()
+
+
+@pytest.mark.parametrize("labels", [[True], [True, 0], [False, False], [True, "false"]])
+def test_clicks_need_matching_boolean_labels_and_a_positive_target(
+    labels: object, tmp_path: Path,
+) -> None:
+    request = cast(Callable[..., object], medmlx.run)
+    with pytest.raises(InvalidInputError, match="point"):
+        request(
+            image_path=tmp_path / "missing.png", output_dir=tmp_path / "out", mode="interactive",
+            point_xy_normalized=[[0.25, 0.5], [0.75, 0.55]], point_label=labels,
+        )
 
 
 def test_missing_image_or_video_path_raises_invalid_input(output_dir: str, tmp_path: Path) -> None:
@@ -259,7 +302,7 @@ def test_symlinked_checkpoint_keeps_its_safetensors_name(
     checkpoint.symlink_to(blob)
     received: list[Path | None] = []
 
-    def fake_build_image_model(*, checkpoint_path: Path | None, precision: str) -> Sam3Image:
+    def fake_build_image_model(*, checkpoint_path: Path | None, **_: object) -> Sam3Image:
         """Capture the checkpoint path passed to the model builder."""
         received.append(checkpoint_path)
         raise ValueError("stop after checkpoint resolution")
@@ -275,17 +318,37 @@ def test_symlinked_checkpoint_keeps_its_safetensors_name(
     assert received == [checkpoint]
 
 
-def test_output_collision_with_input_is_rejected(tmp_path: Path) -> None:
+@pytest.mark.parametrize("filename", [medmlx.MASKS_NAME, "union_mask.png"])
+def test_output_collision_with_input_is_rejected(tmp_path: Path, filename: str) -> None:
     """Reject output paths that would replace the input image."""
-    colliding_image = tmp_path / medmlx.MASKS_NAME
+    colliding_image = tmp_path / filename
     chest_frame((3, 5)).save(colliding_image, format="PNG")
     with pytest.raises(InvalidInputError):
         medmlx.run(
             image_path=str(colliding_image),
             output_dir=str(tmp_path),
             prompt="lesion",
+            save_union_mask=True,
             overwrite=True,
         )
+
+
+@pytest.mark.parametrize("frame_index", [0, 1])
+def test_folder_frame_linked_to_an_output_is_protected(tmp_path: Path, frame_index: int) -> None:
+    """An overwrite must preserve linked frames even when the user selected another frame."""
+    source = tmp_path / "union_mask.png"
+    chest_frame((30, 40)).save(source)
+    before = source.read_bytes()
+    folder = tmp_path / "frames"
+    folder.mkdir()
+    chest_frame((30, 40)).save(folder / "0.png")
+    (folder / "1.png").symlink_to(source)
+    with pytest.raises(InvalidInputError, match="replace input"):
+        medmlx.run(
+            video_path=folder, frame_index=frame_index, output_dir=tmp_path, prompt="lungs",
+            overwrite=True, save_union_mask=True,
+        )
+    assert source.read_bytes() == before
 
 
 def test_missing_mlx_raises_the_shared_dependency_error(
@@ -358,12 +421,46 @@ def test_inference_failures_become_model_execution_errors(
 
 def _fake_image_outputs() -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Build deterministic mask, box, and score outputs."""
-    masks = np.zeros((2, 1, 4, 6), dtype=bool)
-    masks[0, 0, 0, 0] = True
-    masks[1, 0, 1, 1] = True
+    masks = np.zeros((2, 4, 6), dtype=bool)
+    masks[0, 0, 0] = True
+    masks[1, 1, 1] = True
     boxes = np.array([[1.0, 2.0, 3.0, 4.0], [0.0, 0.0, 5.0, 3.0]], dtype=np.float32)
     scores = np.array([0.9, 0.3], dtype=np.float32)
     return masks, boxes, scores
+
+
+def test_another_writer_cannot_lose_its_results_during_inference(
+    image_path: str, output_dir: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Neither a late non-overwriting run nor an overlapping writer may split the pair."""
+    import fcntl
+    import os
+
+    _stub_image_model(monkeypatch)
+    target = Path(output_dir)
+    paths = (target / medmlx.MASKS_NAME, target / medmlx.PREDICTION_NAME)
+
+    def competing_run(**_kwargs: object) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        if not target.exists():
+            target.mkdir()
+            for path in paths:
+                path.write_bytes(b"another run")
+        return _fake_image_outputs()
+
+    monkeypatch.setattr(medmlx, "_segment_image", competing_run)
+    with pytest.raises(InvalidInputError, match="overwrite"):
+        medmlx.run(image_path=image_path, prompt="lungs", output_dir=target)
+    descriptor = os.open(target, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        with pytest.raises(InvalidInputError, match="writing"):
+            medmlx.run(image_path=image_path, prompt="lungs", output_dir=target, overwrite=True)
+    finally:
+        os.close(descriptor)
+    assert all(path.read_bytes() == b"another run" for path in paths)
+    result = medmlx.run(image_path=image_path, prompt="lungs", output_dir=target, overwrite=True)
+    assert json.loads(paths[1].read_bytes()) == result["details"]
+    np.testing.assert_array_equal(np.load(paths[0]), _fake_image_outputs()[0])
 
 
 @pytest.mark.parametrize("automatic", [True, False])
@@ -495,6 +592,59 @@ def test_seeded_small_model_runs_a_real_image_forward_pass(
     assert json.loads(json.dumps(result, allow_nan=False)) == result
 
 
+def test_batched_output_matches_dense_masks_and_preserves_files_after_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A short final group keeps query order and a failed group never replaces a good run."""
+    from sam3_mlx.mlx_runtime import to_numpy
+    from sam3_mlx.model.sam3_image_processor import MaskBatches, Sam3Processor
+
+    _require_metal()
+    model = _tiny_image_model()
+    def seeded_model(**_: object) -> Sam3Image:
+        return model
+
+    monkeypatch.setattr(medmlx, "_build_image_model", seeded_model)
+    image = tmp_path / "image.png"
+    chest_frame((383, 293)).save(image)
+    processor = Sam3Processor(model, resolution=168, confidence_threshold=0.0)
+    state = processor.set_text_prompt("lungs", processor.set_image(image))
+    expected = to_numpy(state["masks"], dtype=np.bool_)[:, 0]
+    assert expected.shape[0] * 4 * 383 * 293 > processor.mask_batch_bytes
+    output = tmp_path / "output"
+    result = medmlx.run(
+        image_path=image, output_dir=output, prompt="lungs",
+        resolution=168, confidence_threshold=0.0, save_union_mask=True,
+    )
+    masks, record = (Path(result["outputs"][key]) for key in ("mask", "detections"))
+    np.testing.assert_array_equal(np.load(masks, allow_pickle=False), expected)
+    union = Path(result["outputs"]["union_mask"])
+    artifact = result["artifacts"]["union_mask"]
+    assert artifact.get("grid_of") == "image_path"
+    assert artifact.get("labels") == [{"value": 255, "name": "foreground"}]
+    with Image.open(union) as packed:
+        assert packed.mode == "L" and packed.size == (383, 293)
+        np.testing.assert_array_equal(np.asarray(packed), expected.any(axis=0) * 255)
+    original_union = union.read_bytes()
+    original = record.read_bytes()
+
+    batches = MaskBatches.__iter__
+
+    def interrupted(stack: MaskBatches) -> Iterator[object]:
+        yield next(batches(stack))
+        raise RuntimeError("Interrupted resize")
+
+    monkeypatch.setattr(MaskBatches, "__iter__", interrupted)
+    with pytest.raises(ModelExecutionError, match="Interrupted resize"):
+        medmlx.run(
+            image_path=image, output_dir=output, prompt="bone",
+            resolution=168, confidence_threshold=0.0, overwrite=True, save_union_mask=True,
+        )
+    np.testing.assert_array_equal(np.load(masks, allow_pickle=False), expected)
+    assert record.read_bytes() == original
+    assert union.read_bytes() == original_union
+
+
 def test_seeded_small_model_runs_a_real_video_frame_forward_pass(
     video_path: str, output_dir: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -516,10 +666,14 @@ def test_seeded_small_model_runs_a_real_video_frame_forward_pass(
         confidence_threshold=0.0,
         resolution=336,
         frame_index=1,
+        save_union_mask=True,
     )
     masks = np.load(result["outputs"]["mask"], allow_pickle=False)
     assert masks.dtype == np.bool_ and masks.shape[1:] == (50, 40)
     assert masks.shape[0] > 0
+    with Image.open(result["outputs"]["union_mask"]) as union:
+        np.testing.assert_array_equal(np.asarray(union), masks.any(axis=0) * 255)
+    assert result["artifacts"]["union_mask"].get("grid_of") is None
     prediction = json.loads(Path(result["outputs"]["detections"]).read_text(encoding="utf-8"))
     assert prediction["input_kind"] == "video"
     assert prediction["frame_index"] == 1
@@ -570,6 +724,50 @@ def test_video_frame_matches_the_same_image_on_the_seeded_model(
     np.testing.assert_array_equal(video_masks, image_masks)
     assert image_result["details"]["object_ids"] is None
     assert video_result["details"]["object_ids"] == list(range(image_masks.shape[0]))
+
+
+def test_resident_model_isolates_prompts_and_reloads_replaced_pixels(
+    image_path: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Repeated cases, a failed case and an in-place replacement match fresh runs."""
+    _require_metal()
+    model = _tiny_image_model()
+
+    def seeded_model(**_: object) -> Sam3Image:
+        return model
+
+    monkeypatch.setattr(medmlx, "_build_image_model", seeded_model)
+    with medmlx.load_model() as session:
+        first = session.run(
+            image_path=image_path, output_dir=tmp_path / "initial", resolution=336,
+            prompt="lungs", point_xy_normalized=[0.4, 0.6], confidence_threshold=1.0,
+        )
+        assert first["details"]["num_detections"] == 0
+        with pytest.raises(InvalidInputError):
+            session.run(image_path=image_path, output_dir=tmp_path / "initial", prompt="a")
+        for index, resolution in enumerate((336, 336, 168)):
+            if index == 1:
+                chest_frame((30, 40), offset=100).save(image_path)
+            box = [0.4, 0.5, 0.7, 0.7]
+            with collect_stages() as stages:
+                repeated = session.run(
+                    image_path=image_path, output_dir=tmp_path / f"warm-{index}",
+                    box_cxcywh_normalized=box, resolution=resolution, confidence_threshold=0.0,
+                )
+            assert set(stages) == {"preprocessing", "inference", "writing"}
+            with collect_stages() as stages:
+                fresh = medmlx.run(
+                    image_path=image_path, output_dir=tmp_path / f"fresh-{index}",
+                    box_cxcywh_normalized=box, resolution=resolution, confidence_threshold=0.0,
+                )
+            assert set(stages) == {"loading", "preprocessing", "inference", "writing"}
+            assert repeated["details"] == fresh["details"]
+            for role in ("mask", "detections"):
+                assert Path(repeated["outputs"][role]).read_bytes() == Path(
+                    fresh["outputs"][role]
+                ).read_bytes()
+    with pytest.raises(RuntimeError, match="closed"):
+        session.run(image_path=image_path, output_dir=tmp_path / "closed", prompt="lungs")
 
 
 def _forbid_model_build(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -667,8 +865,8 @@ def test_video_frames_take_the_image_prompts(
     frame = request["image"]
     assert isinstance(frame, Image.Image)
     assert frame.size == (6, 4) and frame.getpixel((0, 0)) == (1, 0, 0)
-    assert request["prompt"] == "lesion"
-    assert request["box_cxcywh_normalized"] == (0.9, 0.5, 0.4, 0.2)
-    assert request["point_xy_normalized"] == (0.2, 0.3)
+    assert result["details"]["prompt"] == "lesion"
+    assert result["details"]["box_cxcywh_normalized"] == [0.9, 0.5, 0.4, 0.2]
+    assert result["details"]["point_xy_normalized"] == [0.2, 0.3]
     assert result["details"]["object_ids"] == [0, 1]
     assert result["details"]["boxes_xyxy"] == [[1.0, 2.0, 3.0, 4.0], [0.0, 0.0, 5.0, 3.0]]

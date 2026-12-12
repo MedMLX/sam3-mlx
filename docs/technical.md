@@ -18,10 +18,52 @@ further BF16 prompt added 590 MB more than an FP32 one. In FP32, peak MLX memory
 through `medmlx run`, weights included, is 4.4 GB for one image and 4.7 GB for a
 tracked video session.
 
-Peak memory does not depend on the input image size, because every image is
-resized to the 1008-pixel model input: it was the same for a 450×280 CT slice
-and a 2560×2930 radiograph. A tracked video session peaked at the same 4.7 GB
-over 24 and 96 frames.
+At 1008 pixels, the network used the same peak memory for a 450×280 CT
+slice and a 2560×2930 radiograph. Each Boolean mask occupies height × width
+bytes on the original grid. The file runner writes large stacks in query order
+in groups sized for 64 MiB of FP32 values, with at least one mask per group.
+`Sam3Processor.predict` returns the entire stack. To consume one group at a
+time, iterate over each result's `masks` from `predict_filtered`. A tracked
+video session peaked at 4.7 GB over both 24 and 96 frames.
+
+### Repeated requests
+
+With `load_model()`, the runner reuses the weights across images and the
+last encoding when the resolution and decoded RGB pixels match. In six
+paired FP32 rounds, a repeated `"lungs"` request on the chest X-ray went
+from 679 to 53 ms (97% time ratio interval 0.076–0.086). The first request
+took about one second either way. For three different images in sequence,
+the median fell from 2.23 to 1.92 s (0.811–0.869). Both tests included
+reading the input, writing the results and reading them back.
+
+The interactive runner validates both checkpoints and retains only the
+vision trunk, three pyramid levels and interactive predictor. A single
+click on the same image used 2.72 GB of peak MLX memory. The model scores
+all three candidates before resizing the highest-scoring mask. A correction
+reuses its logits at 288 × 288, clipped to [−32, 32].
+
+With tracking enabled, the cache keeps up to four frame encodings within
+1 GiB. On a miss, it favors frames needed soon in the current direction.
+On six consecutive CT slices from the series below (indices 70–75), we
+prompted frame 2 with a box, propagated through frame 5 and then swept
+frames 0–5. The median warm session took 4.82 s, down from 6.67 s across
+six paired rounds (97% time ratio interval 0.690–0.738). Boxes, scores,
+masks and track IDs matched in forward and bidirectional replays.
+
+### Mask postprocessing
+
+The interactive predictor fills eight-connected background regions of at
+most 256 pixels on the model grid, including regions at the border. On Metal,
+each 2 × 2 tile needs only one component ID because all active pixels in a
+tile touch. Neighboring tiles join only where their active pixels touch.
+For one selected chest X-ray mask, filling took 0.49 ms, down from 0.95 ms
+with host labeling (six paired rounds, 97% time ratio interval 0.475–0.552).
+
+The binary resize kernel interpolates vertically and then horizontally in
+FP32. Interactive masks use a positive logit. Grounding uses a sigmoid score
+strictly above 0.5, so small positive logits that round to 0.5 remain
+background. On a 2207 × 1929 image, resizing and thresholding three masks
+took 0.76 ms and 19 MiB of peak MLX memory, down from 2.38 ms and 237 MiB.
 
 ### Staged evaluation
 

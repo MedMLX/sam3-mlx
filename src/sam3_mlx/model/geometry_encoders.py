@@ -124,6 +124,9 @@ def _append(
         new_mask = mx.zeros(
             (new_embeddings.shape[1], new_embeddings.shape[0]), dtype=mx.bool_
         )
+        if embeddings.shape[0] == 0:
+            # The first unpadded prompt already has the requested sequence layout.
+            return new_embeddings, new_labels, new_mask
     labels, _ = concat_padded_sequences(
         labels[..., None], mask, new_labels[..., None], new_mask
     )

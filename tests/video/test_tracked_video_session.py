@@ -164,8 +164,29 @@ def test_tracking_uses_low_score_detections_and_holds_back_new_objects() -> None
     assert ["late" in labels for _, labels in tracked] == [f >= 5 for f in range(8)]
     assert {labels["late"] for _, labels in tracked if "late" in labels} == {2}
     assert all("faint" not in labels for _, labels in tracked)
-    # The prompt frame uses the output threshold; propagation also fetches low scores.
-    assert processors[-1].thresholds == [0.5] + [LOW_SCORE_THRESH] * 8
+
+
+def test_tracking_includes_the_low_score_boundary_only_for_an_existing_track() -> None:
+    """The image filter is strict. ByteTrack admits a match at exactly its lower bound."""
+    def scene(frame_idx: int) -> list[SceneObject]:
+        score = (0.8, LOW_SCORE_THRESH, 0.09)[frame_idx]
+        return [
+            ("existing", (100., 100., 130., 130.), score),
+            ("faint", (200., 100., 230., 130.), LOW_SCORE_THRESH),
+        ]
+
+    model, _ = _model(scene)
+    state = model.init_state(_frames(3), track=True)
+    model.add_prompt(state, frame_idx=0, text_str="object")
+    tracked = [
+        _labeled(scene, index, outputs)
+        for index, outputs in model.propagate_in_video(state)
+    ]
+    assert tracked == [{"existing": 0}, {"existing": 0}, {}]
+    # At a lower configured cutoff the same equality starts a new track.
+    model.add_prompt(state, frame_idx=1, text_str="object")
+    _, detections = next(model.propagate_in_video(state, output_prob_thresh=LOW_SCORE_THRESH))
+    assert _labeled(scene, 1, detections) == {"existing": 0, "faint": 1}
 
 
 def test_both_directions_share_ids_through_the_predictor() -> None:

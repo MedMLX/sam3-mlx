@@ -8,58 +8,65 @@ tracking across frames.
 
 from __future__ import annotations
 
-import json
-import math
 from collections.abc import Sequence
+from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal, cast
+from threading import Lock
+from typing import TYPE_CHECKING
 
 import numpy as np
+from medmlx_core.declarations import ModelDeclaration
 from medmlx_core.errors import (
     AssetNotReadyError,
     InvalidInputError,
     MissingDependencyError,
     ModelExecutionError,
 )
-from medmlx_core.files import PathLike, output_targets, publish
-from medmlx_core.outputs import artifact
-from medmlx_core.outputs import RunResult as _RunResult
+from medmlx_core.files import PathLike
+from medmlx_core.postprocess import binary_mask_slices
+from medmlx_core.timing import measure_stage
 from medmlx_core.weights import model_folder, weights_file, weights_revision
 
-from sam3_mlx.resolutions import DEFAULT_IMAGE_RESOLUTION, PATCH_SIZE
+from sam3_mlx.model.prompt_state import PointInput, PointLabels, ProcessorState, fresh_prompt_state
+from sam3_mlx.precision import PrecisionPolicy, check_matmul_precision, request_matmul_precision
+from sam3_mlx.resolutions import DEFAULT_IMAGE_RESOLUTION
+from sam3_mlx.runner_inputs import (
+    ImageRequest, ModelOptions, PromptMode, model_options, refinement_request, validate_arguments,
+)
+from sam3_mlx.runner_outputs import (
+    MASKS_NAME as MASKS_NAME,
+    PREDICTION_NAME as PREDICTION_NAME,
+    JsonValue,
+    RunResult as RunResult,
+    output_paths,
+    write_prediction,
+)
 
 if TYPE_CHECKING:
+    import mlx.core as mx
     from PIL import Image
 
+    from sam3_mlx.model.interactive_image import InteractiveImage
     from sam3_mlx.model.sam3_image import Sam3Image
-    from sam3_mlx.precision import PrecisionPolicy
-
-type JsonValue = str | int | float | bool | None | list[JsonValue] | dict[str, JsonValue]
-type UnitBox = tuple[float, float, float, float]
-type UnitPoint = tuple[float, float]
-type PrecisionName = Literal["fp32", "tf32", "bf16"]
-
-
-# Return value of ``run``: output paths and artifact metadata by role, and the prediction record.
-type RunResult = _RunResult[dict[str, JsonValue]]
-
+    from sam3_mlx.model.sam3_image_processor import MaskBatches, Sam3Processor
 
 # Descriptor exposed through the ``medmlx.models`` entry point
 # (``sam3 = "sam3_mlx.medmlx:MODEL"`` in pyproject.toml); ``run`` names the
 # callable as ``module:function``.
-MODEL = {
+MODEL: ModelDeclaration = {
     "id": "sam3",
     "label": "SAM 3 image segmentation",
     "task": "segmentation",
     "run": "sam3_mlx.medmlx:run",
+    "cohort": "sam3_mlx.medmlx:load_model",
+    "validate_arguments": "sam3_mlx.runner_inputs:validate_arguments",
     "summary": (
-        "Segments one 2D image from a text prompt and/or one box and/or one "
-        "point, using the SAM 3 image model. Can instead segment one chosen "
-        "frame of an image folder or video the same way; objects are not "
-        "tracked across frames."
+        "Segment an image or video frame. Grounding finds objects matching text, "
+        "a box or a point. Interactive mode selects one object with a box or click."
     ),
-    # Measured MLX peak, including weights, for one image at 1008 px; flat from
-    # a 450x280 CT slice to a 2560x2930 radiograph.
+    # Measured MLX peak, including weights, for one image at 1008 px with a few
+    # detections; the network's share is the same from a 450x280 CT slice to a
+    # 2560x2930 radiograph. Each detection's mask adds height*width bytes.
     "peak_memory_gb": 4.4,
     "example_arguments": {
         "image_path": "image.png",
@@ -68,113 +75,11 @@ MODEL = {
     },
 }
 
-MASKS_NAME = "masks.npy"
-PREDICTION_NAME = "prediction.json"
-PREDICTION_SCHEMA = "sam3_mlx.medmlx.prediction.v1"
 
-
-def _require_bool(name: str, value: object) -> bool:
-    """Require a boolean request value."""
-    if not isinstance(value, bool):
-        raise InvalidInputError(f"{name} must be true or false, got {value!r}")
-    return value
-
-
-def _require_optional_text(name: str, value: object) -> str | None:
-    """Require a nonblank text prompt when provided."""
-    if value is None:
-        return None
-    if not isinstance(value, str) or not value.strip():
-        raise InvalidInputError(f"{name} must be a non-empty string")
-    return value
-
-
-def _require_optional_path(name: str, value: object) -> str | Path | None:
-    """Require a string or path when the optional value is provided."""
-    if value is not None and not isinstance(value, str | Path):
-        raise InvalidInputError(f"{name} must be a string or path")
-    return value
-
-
-def _require_unit_float(name: str, value: object) -> float:
-    """Require a numeric value between zero and one, inclusive."""
-    if (
-        isinstance(value, bool)
-        or not isinstance(value, int | float)
-        or not 0.0 <= value <= 1.0
-    ):
-        raise InvalidInputError(f"{name} must be between 0 and 1")
-    return float(value)
-
-
-def _require_positive_multiple(name: str, value: object, multiple: int) -> int:
-    """Require a positive integer multiple for the named control."""
-    if (
-        isinstance(value, bool)
-        or not isinstance(value, int)
-        or value <= 0
-        or value % multiple != 0
-    ):
-        raise InvalidInputError(f"{name} must be a positive multiple of {multiple}")
-    return value
-
-
-def _require_non_negative_int(name: str, value: object) -> int:
-    """Require a nonnegative integer and reject boolean values."""
-    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-        raise InvalidInputError(f"{name} must be a non-negative integer")
-    return value
-
-
-def _numbers(values: Sequence[object], name: str) -> list[float]:
-    """Convert a sequence of numeric, nonboolean inputs to floats."""
-    numbers: list[float] = []
-    for value in values:
-        if isinstance(value, bool) or not isinstance(value, int | float):
-            raise InvalidInputError(f"{name} values must be numbers")
-        numbers.append(float(value))
-    return numbers
-
-
-def _validate_unit_box(box: object, name: str) -> UnitBox:
-    """Validate a finite ``[cx, cy, w, h]`` box with every value in [0, 1] and positive size."""
-    if isinstance(box, str) or not isinstance(box, Sequence):
-        raise InvalidInputError(f"{name} must be a [cx, cy, w, h] sequence")
-    raw_values = list(cast("Sequence[object]", box))
-    if len(raw_values) != 4:
-        raise InvalidInputError(f"{name} must have exactly 4 values [cx, cy, w, h]")
-    cx, cy, w, h = _numbers(raw_values, name)
-    if not all(math.isfinite(value) for value in (cx, cy, w, h)):
-        raise InvalidInputError(f"{name} values must be finite")
-    if not all(0.0 <= value <= 1.0 for value in (cx, cy, w, h)):
-        raise InvalidInputError(f"{name} values must be normalized to [0, 1]")
-    if w <= 0.0 or h <= 0.0:
-        raise InvalidInputError(f"{name} width and height must be positive")
-    return cx, cy, w, h
-
-
-def _validate_unit_point(point: object, name: str) -> UnitPoint:
-    """Validate finite normalized image coordinates in the unit square."""
-    if isinstance(point, str) or not isinstance(point, Sequence):
-        raise InvalidInputError(f"{name} must be an [x, y] sequence")
-    raw_values = list(cast("Sequence[object]", point))
-    if len(raw_values) != 2:
-        raise InvalidInputError(f"{name} must have exactly 2 values [x, y]")
-    x, y = _numbers(raw_values, name)
-    if not (math.isfinite(x) and math.isfinite(y)):
-        raise InvalidInputError(f"{name} values must be finite")
-    if not (0.0 <= x <= 1.0 and 0.0 <= y <= 1.0):
-        raise InvalidInputError(f"{name} must be normalized to [0, 1]")
-    return x, y
-
-
-def _flatten_masks(masks: np.ndarray) -> np.ndarray:
-    """Collapse the image processor's ``(N, 1, H, W)`` masks to ``(N, H, W)``."""
-    return masks.reshape(masks.shape[0], masks.shape[-2], masks.shape[-1])
-
-
-def _load_input_image(path: Path, *, video: bool, frame_index: int) -> Image.Image:
-    """Read the image, or frame ``frame_index`` of a video resource, as 8-bit RGB.
+def _load_input_image(
+    path: Path, *, video: bool, frame_index: int,
+) -> tuple[Image.Image, tuple[Path, ...]]:
+    """Read 8-bit RGB pixels and identify folder inputs reachable outside the folder.
 
     Raises:
         InvalidInputError: Unreadable or high-bit-depth input, or a frame index
@@ -182,15 +87,21 @@ def _load_input_image(path: Path, *, video: bool, frame_index: int) -> Image.Ima
         MissingDependencyError: A video file without the OpenCV extra.
     """
     from sam3_mlx import Sam3MlxUnsupportedError
-    from sam3_mlx.model.io_utils import load_video_frames, open_rgb_image
+    from sam3_mlx.model.io_utils import LazyImageFolderFrames, load_video_frames, open_rgb_image
 
     try:
         if not video:
-            return open_rgb_image(path)
+            return open_rgb_image(path), ()
         frames = load_video_frames(path)
         try:
             num_frames = len(frames)
             frame = frames[frame_index] if frame_index < num_frames else None
+            sources: tuple[Path, ...] = ()
+            if frame is not None and isinstance(frames, LazyImageFolderFrames):
+                # The output folder cannot be the input folder. Replacing a
+                # file elsewhere can still change any frame linked to it.
+                selected = frames.frame_paths[frame_index].resolve()
+                sources = (selected, *(p for p in frames.frame_paths if p.is_symlink()))
         finally:
             frames.close()
     except Sam3MlxUnsupportedError as error:
@@ -206,53 +117,126 @@ def _load_input_image(path: Path, *, video: bool, frame_index: int) -> Image.Ima
         raise InvalidInputError(
             f"frame_index {frame_index} is out of range for {num_frames} frames in {path}"
         )
-    return frame
+    return frame, sources
 
 
-def _build_image_model(*, checkpoint_path: Path, precision: PrecisionPolicy) -> Sam3Image:
+def _build_image_model(
+    *, checkpoint_path: Path, precision: PrecisionPolicy, interactive_checkpoint: Path | None,
+) -> Sam3Image | InteractiveImage:
     """Build the image model from a local checkpoint file at ``precision``."""
-    from sam3_mlx.model_builder import build_sam3_image_model
+    from sam3_mlx.model_builder import build_interactive_image, build_sam3_image_model
 
-    return build_sam3_image_model(checkpoint_path=str(checkpoint_path), precision=precision)
+    if interactive_checkpoint is not None:
+        return build_interactive_image(checkpoint_path, interactive_checkpoint, precision)
+    return build_sam3_image_model(
+        checkpoint_path=checkpoint_path, precision=precision, load_from_HF=False,
+    )
+
+
+type _ImageKey = tuple[int, tuple[int, int], bytes]
+
+
+@dataclass(frozen=True)
+class _Selection:
+    """Last published interactive request, its selected logits and replay boundaries."""
+
+    case: ImageRequest
+    key: _ImageKey
+    logits: mx.array | None
+    steps: tuple[tuple[int, bool], ...]
+
+
+class _ImageCache:
+    """One processor and the last unprompted encoding in a serial session."""
+
+    def __init__(self) -> None:
+        self.processor: Sam3Processor | None = None
+        self.key: _ImageKey | None = None
+        self.encoding: ProcessorState | None = None
+        self.interactive: list[mx.array] | None = None
+        self.selection: _Selection | None = None
+
+    def for_image(
+        self, image: Image.Image, resolution: int, previous: _Selection | None,
+    ) -> _ImageCache:
+        """Match decoded RGB pixels, including when a file changes in place."""
+        # Limit the size of the exact input retained alongside the pyramid.
+        key = None if image.width * image.height * 3 > 64 << 20 else (
+            resolution, image.size, image.tobytes(),
+        )
+        if previous is not None and key != previous.key:
+            raise InvalidInputError("The image changed. Start a new selection with run().")
+        if key != self.key:
+            # Keep the last published prompt and its key until the new run succeeds.
+            # If this run fails, a retry can re-encode the earlier image.
+            self.encoding = None  # Release the old pyramid before encoding the next.
+            self.interactive = None
+            self.key = key
+        return self if key is not None else _ImageCache()
+
+
+def _interactive_mask(
+    model: InteractiveImage, features: list[mx.array], case: ImageRequest, size: tuple[int, int],
+    previous: _Selection | None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, mx.array | None]:
+    """Select the target mask and measure its half-open pixel box on the input grid."""
+    width, height = size
+    corners = None
+    if case.box is not None:
+        x, y, w, h = case.box
+        corners = np.array([
+            (x - w / 2) * width, (y - h / 2) * height,
+            (x + w / 2) * width, (y + h / 2) * height,
+        ], dtype=np.float32)
+    points = labels = None
+    if case.points:
+        points = np.array([[x * width, y * height] for x, y in case.points], dtype=np.float32)
+        labels = np.array(case.point_labels, dtype=np.int32)
+    mask, scores, logits = model.best_mask(
+        features, (height, width), box=corners, points=points, labels=labels,
+        threshold=case.threshold, previous=previous.logits if previous is not None else None,
+    )
+    if mask is None or (bounds := binary_mask_slices(mask)) is None:
+        return (
+            np.empty((0, height, width), dtype=np.bool_),
+            np.empty((0, 4), dtype=np.float32), scores[:0], None,
+        )
+    rows, columns = bounds
+    box = np.array([[columns.start, rows.start, columns.stop, rows.stop]], dtype=np.float32)
+    return mask[None], box, scores, logits
 
 
 def _segment_image(
-    *,
-    model: Sam3Image,
-    image: Image.Image,
-    resolution: int,
-    confidence_threshold: float,
-    prompt: str | None,
-    box_cxcywh_normalized: UnitBox | None,
-    box_label: bool,
-    point_xy_normalized: UnitPoint | None,
-    point_label: bool,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Run one RGB image through the processor; return ``(masks, boxes, scores)`` from its state.
-
-    Box prompts are normalized ``(cx, cy, w, h)`` and point prompts normalized
-    ``(x, y)`` relative to the original image. Prompts are added with
-    ``run_grounding=False`` so a single ``predict`` call evaluates them together.
-    """
+    *, model: Sam3Image, cache: _ImageCache,
+    image: Image.Image, case: ImageRequest,
+) -> tuple[np.ndarray | MaskBatches, np.ndarray, np.ndarray]:
+    """Encode once, then ground the text, box and clicks together."""
+    from sam3_mlx.mlx_runtime import to_numpy
     from sam3_mlx.model.sam3_image_processor import Sam3Processor
 
-    processor = Sam3Processor(model, resolution=resolution, confidence_threshold=confidence_threshold)
-    state = processor.set_image(image)
-    if prompt is not None:
-        state = processor.set_text_prompt(prompt, state, run_grounding=False)
-    if box_cxcywh_normalized is not None:
+    if cache.processor is None or cache.processor.resolution != case.resolution:
+        cache.processor = Sam3Processor(model, resolution=case.resolution)
+    processor = cache.processor
+    processor.confidence_threshold = case.threshold
+    if cache.encoding is None:
+        cache.encoding = processor.set_image(image)
+    state = fresh_prompt_state(cache.encoding)
+    if case.prompt is not None:
+        state = processor.set_text_prompt(case.prompt, state, run_grounding=False)
+    if case.box is not None:
         state = processor.add_geometric_prompt(
-            list(box_cxcywh_normalized), box_label, state, run_grounding=False
+            case.box, case.box_label, state, run_grounding=False
         )
-    if point_xy_normalized is not None:
+    if case.points:
         state = processor.add_point_prompt(
-            list(point_xy_normalized), point_label, state, run_grounding=False
+            case.points, case.point_labels, state, run_grounding=False
         )
-    state = processor.predict(state)
+    detection, = processor.predict_filtered(state)
+    masks = detection.masks
     return (
-        np.array(state["masks"]),
-        np.array(state["boxes"]),
-        np.array(state["scores"]),
+        to_numpy(masks.dense())[:, 0] if masks.shape[0] <= masks.batch_size else masks,
+        to_numpy(detection.boxes),
+        to_numpy(detection.scores),
     )
 
 
@@ -265,13 +249,16 @@ def run(
     prompt: str | None = None,
     box_cxcywh_normalized: Sequence[float] | None = None,
     box_label: bool = True,
-    point_xy_normalized: Sequence[float] | None = None,
-    point_label: bool = True,
+    point_xy_normalized: PointInput | None = None,
+    point_label: PointLabels = True,
     confidence_threshold: float = 0.5,
     resolution: int = DEFAULT_IMAGE_RESOLUTION,
     frame_index: int = 0,
     weights_path: PathLike | None = None,
-    precision: PrecisionName = "fp32",
+    precision: PrecisionPolicy = "fp32",
+    mode: PromptMode = "grounding",
+    interactive_weights_path: PathLike | None = None,
+    save_union_mask: bool = False,
 ) -> RunResult:
     """Segment one image, or one chosen frame of a video/image folder, with SAM 3.
 
@@ -282,7 +269,9 @@ def run(
     an image, with the same prompts and outputs plus frame-local object IDs; there
     is no tracking across frames. Call ``run`` again with a different
     ``frame_index`` for other frames. Image folders use the files with an image
-    extension, skipping dot-files, in numeric (or else name) order.
+    extension, skipping dot-files, in numeric order of the file stem or, when a
+    stem is not an integer, in natural order of the file name (``slice_2``
+    before ``slice_10``).
 
     ``weights_path`` is a local folder containing ``model.safetensors``. When
     omitted, the pinned ``mlx-community/sam3-image`` snapshot is downloaded
@@ -300,11 +289,13 @@ def run(
     those above ``confidence_threshold``. Existing output files are refused unless
     ``overwrite=True``.
 
-    ``artifacts`` describes both files. ``mask`` is a ``binary_mask`` in
+    ``artifacts`` describes each output. ``mask`` is a ``binary_mask`` in
     ``pixel`` space (a plain array with no affine); each slice is one detected
     object and slices may overlap, so it is not a label map, and its label list
     is empty because detections carry scores rather than class names.
     ``detections`` is a ``detection_set`` in ``pixel`` space.
+    With ``save_union_mask=True``, ``outputs["union_mask"]`` points to the PNG
+    of all detections combined on the original pixel grid.
 
     Args:
         image_path: Pillow-readable 8-bit image. Omit when using ``video_path``.
@@ -313,24 +304,37 @@ def run(
             Omit when using ``image_path``.
         output_dir: Directory for ``masks.npy`` and ``prediction.json``.
         overwrite: Replace existing output files when true (default: False).
-        prompt: Text describing the target.
+        prompt: Text describing the target. Requires grounding mode.
         box_cxcywh_normalized: [center_x, center_y, width, height] as fractions
             of image width and height. Values must be in [0, 1] with positive
             width and height.
         box_label: True for a foreground box or False for a background box.
-        point_xy_normalized: One [x, y] pair as fractions of image width and
-            height in [0, 1].
-        point_label: True for a foreground point or False for a background point.
+            Interactive mode requires a foreground box if a box is supplied.
+        point_xy_normalized: One [x, y] pair or a list of pairs. Coordinates
+            are fractions of image width and height in [0, 1].
+        point_label: True for foreground or False for background. Supply one
+            boolean for all points or a list with one boolean per point.
         confidence_threshold: Keep scores strictly above this value in [0, 1]
             (default: 0.5).
-        resolution: Square input size in pixels, a positive multiple of 14
-            (default: 1008).
+        resolution: Square input size in pixels, a positive multiple of 14.
+            Interactive mode requires the default size of 1008.
         frame_index: Nonnegative frame index for ``video_path`` (default: 0).
         weights_path: Folder containing ``model.safetensors``;
             None downloads the model automatically through MedMLX.
         precision: ``"fp32"`` (default), ``"tf32"`` (M5 or later; float32
             products on the neural accelerators, for every MLX model in the
             process) or ``"bf16"``.
+        mode: ``"grounding"`` finds matching objects. ``"interactive"`` selects
+            one object with a positive box or click at resolution 1008. Further
+            clicks can include or exclude regions. Text requires grounding.
+            Interactive scores are predicted IoU. A click alone selects the
+            highest scoring candidate. Empty masks and scores at or below the
+            threshold return zero detections. The box covers all foreground
+            pixels with exclusive right and bottom edges.
+        interactive_weights_path: Optional interactive head folder containing
+            ``model.safetensors``. Interactive mode downloads it on first use.
+        save_union_mask: Also write ``union_mask.png`` with 255 for any detected
+            foreground pixel and 0 elsewhere. The individual masks are unchanged.
 
     Raises:
         InvalidInputError: Missing, malformed, unreadable or high-bit-depth
@@ -343,114 +347,236 @@ def run(
             video file needs OpenCV (the ``sam3-mlx[video]`` extra).
         ModelExecutionError: Inference failed or returned non-finite values.
     """
-    if image_path is not None and video_path is None:
-        input_path, video = image_path, False
-    elif video_path is not None and image_path is None:
-        input_path, video = video_path, True
-    else:
-        raise InvalidInputError("Pass exactly one of image_path or video_path")
-    if prompt is None and box_cxcywh_normalized is None and point_xy_normalized is None:
-        raise InvalidInputError(
-            "Pass at least one of prompt, box_cxcywh_normalized, or point_xy_normalized"
-        )
-    prompt = _require_optional_text("prompt", prompt)
-    box = (
-        None if box_cxcywh_normalized is None
-        else _validate_unit_box(box_cxcywh_normalized, "box_cxcywh_normalized")
+    case = validate_arguments(
+        image_path=image_path, video_path=video_path, output_dir=output_dir, overwrite=overwrite,
+        prompt=prompt, box_cxcywh_normalized=box_cxcywh_normalized, box_label=box_label,
+        point_xy_normalized=point_xy_normalized, point_label=point_label,
+        confidence_threshold=confidence_threshold, resolution=resolution, frame_index=frame_index,
+        mode=mode, precision=precision, weights_path=weights_path,
+        interactive_weights_path=interactive_weights_path, save_union_mask=save_union_mask,
     )
-    point = (
-        None if point_xy_normalized is None
-        else _validate_unit_point(point_xy_normalized, "point_xy_normalized")
-    )
-    box_label = _require_bool("box_label", box_label)
-    point_label = _require_bool("point_label", point_label)
-    overwrite = _require_bool("overwrite", overwrite)
-    confidence_threshold = _require_unit_float("confidence_threshold", confidence_threshold)
-    resolution = _require_positive_multiple("resolution", resolution, PATCH_SIZE)
-    frame_index = _require_non_negative_int("frame_index", frame_index)
-    if not video and frame_index != 0:
-        raise InvalidInputError("frame_index only applies to video_path inputs")
-    weights_path = _require_optional_path("weights_path", weights_path)
-    from sam3_mlx.precision import (
-        check_matmul_precision, parse_precision, request_matmul_precision,
-    )
+    return _run_case(case)
 
-    try:
-        policy = parse_precision(precision)
-    except ValueError as error:
-        raise InvalidInputError(str(error)) from error
 
-    resolved_input = Path(input_path).expanduser().resolve()
-    if not (resolved_input.exists() if video else resolved_input.is_file()):
-        kind = "video_path" if video else "image_path"
-        raise InvalidInputError(f"{kind} not found: {resolved_input}")
+@dataclass(frozen=True)
+class _Loaded:
+    """Weights and their provenance at the time the model was loaded."""
 
-    paths = output_targets(
-        output_dir, {"mask": MASKS_NAME, "detections": PREDICTION_NAME},
-        overwrite=overwrite, inputs=[resolved_input],
-    )
-    if paths["mask"].parent.resolve() == resolved_input:
-        raise InvalidInputError("output_dir must differ from the input path")
-    # An explicit folder is checked now; the default downloads after the input loads.
-    directory = None if weights_path is None else model_folder("sam3", weights_path)
+    model: Sam3Image | InteractiveImage
+    options: ModelOptions
+    checkpoint: Path
+    revision: str | None
+    interactive_checkpoint: Path | None
+    interactive_revision: str | None
 
-    image = _load_input_image(resolved_input, video=video, frame_index=frame_index)
 
+def _load(options: ModelOptions) -> _Loaded:
+    """Resolve both checkpoints once, honoring locally supplied folders."""
     from medmlx_core.runtime import import_mlx
 
-    request_matmul_precision(policy)
-    import_mlx()
-    try:
-        check_matmul_precision(policy)
-    except ValueError as error:
-        raise InvalidInputError(str(error)) from error
-
-    checkpoint = weights_file("sam3", directory, "model.safetensors")
-    directory = checkpoint.parent
-    try:
-        model = _build_image_model(checkpoint_path=checkpoint, precision=policy)
-    except (OSError, ValueError, RuntimeError, KeyError) as error:
-        raise AssetNotReadyError(
-            f"sam3-mlx checkpoint could not be loaded: {error}",
-            reason="checkpoint load failed",
-            hint="Retry the download or pass a complete weights_path folder.",
-        ) from error
-    try:
-        masks_raw, boxes_px, scores = _segment_image(
-            model=model,
-            image=image,
-            resolution=resolution,
-            confidence_threshold=confidence_threshold,
-            prompt=prompt,
-            box_cxcywh_normalized=box,
-            box_label=box_label,
-            point_xy_normalized=point,
-            point_label=point_label,
+    with measure_stage("loading"):
+        directory = None if options.weights_path is None else model_folder(
+            "sam3", options.weights_path
         )
+        request_matmul_precision(options.precision)
+        import_mlx()
+        check_matmul_precision(options.precision)
+        from sam3_mlx.model_builder import INTERACTIVE_WEIGHTS_ID
+
+        head = None
+        if options.mode == "interactive":
+            head = weights_file(
+                INTERACTIVE_WEIGHTS_ID, options.interactive_weights_path, "model.safetensors",
+            )
+        checkpoint = weights_file("sam3", directory, "model.safetensors")
+        try:
+            model = _build_image_model(
+                checkpoint_path=checkpoint, precision=options.precision, interactive_checkpoint=head,
+            )
+        except (OSError, ValueError, RuntimeError, KeyError) as error:
+            raise AssetNotReadyError(
+                f"sam3-mlx checkpoint could not be loaded: {error}",
+                reason="checkpoint load failed",
+                hint="Retry the download or pass a complete weights folder.",
+            ) from error
+        return _Loaded(
+            model, options, checkpoint, weights_revision(checkpoint.parent),
+            head, weights_revision(head.parent) if head is not None else None,
+        )
+
+
+class Sam3Model:
+    """Serial file runner with resident weights and one reusable image encoding.
+
+    Create it with :func:`load_model`. Each request reads the input again. Only
+    matching RGB pixels, dimensions and model resolution reuse the image features.
+    Each ``run`` starts a new prompt. Only ``refine`` uses the previous selection.
+    """
+
+    def __init__(self, loaded: _Loaded) -> None:
+        self._lock = Lock()
+        self._loaded: _Loaded | None = loaded
+        self._cache = _ImageCache()
+
+    def run(
+        self,
+        *,
+        image_path: PathLike | None = None,
+        video_path: PathLike | None = None,
+        output_dir: PathLike,
+        overwrite: bool = False,
+        prompt: str | None = None,
+        box_cxcywh_normalized: Sequence[float] | None = None,
+        box_label: bool = True,
+        point_xy_normalized: PointInput | None = None,
+        point_label: PointLabels = True,
+        confidence_threshold: float = 0.5,
+        resolution: int = DEFAULT_IMAGE_RESOLUTION,
+        frame_index: int = 0,
+        save_union_mask: bool = False,
+    ) -> RunResult:
+        """Segment one image or frame using the prompts and outputs of :func:`run`."""
+        with self._lock:
+            if self._loaded is None:
+                raise RuntimeError("SAM 3 model is closed")
+            options = self._loaded.options
+            case = validate_arguments(
+                image_path=image_path, video_path=video_path, output_dir=output_dir,
+                overwrite=overwrite, prompt=prompt, box_cxcywh_normalized=box_cxcywh_normalized,
+                box_label=box_label, point_xy_normalized=point_xy_normalized, point_label=point_label,
+                confidence_threshold=confidence_threshold, resolution=resolution, frame_index=frame_index,
+                mode=options.mode, precision=options.precision, save_union_mask=save_union_mask,
+            )
+            return _run_case(case, self._loaded, self._cache)
+
+    def refine(
+        self,
+        *,
+        point_xy_normalized: PointInput,
+        point_label: PointLabels = True,
+        output_dir: PathLike,
+        overwrite: bool = False,
+    ) -> RunResult:
+        """Add clicks to the last interactive selection on the same image or frame.
+
+        Keeps the original box, clicks, threshold and PNG setting. A nonempty prior mask
+        supplies its selected model-grid logits. After an empty prediction,
+        only the accumulated prompts guide the next edit. The decoded image
+        must still match the cached pixels (at most 64 MiB of RGB).
+
+        Raises:
+            RuntimeError: The model is closed or has no cached interactive selection.
+            InvalidInputError: The image changed or the new clicks are invalid.
+        """
+        with self._lock:
+            if self._loaded is None:
+                raise RuntimeError("SAM 3 model is closed")
+            previous = self._cache.selection
+            if previous is None:
+                raise RuntimeError(
+                    "Call run() in interactive mode on an image up to 64 MiB decoded before refine()."
+                )
+            case = refinement_request(
+                previous.case, point_xy_normalized=point_xy_normalized, point_label=point_label,
+                output_dir=output_dir, overwrite=overwrite,
+            )
+            return _run_case(case, self._loaded, self._cache, previous=previous)
+
+    def close(self) -> None:
+        """Release the weights and cached features. Subsequent runs raise RuntimeError."""
+        with self._lock:
+            self._cache = _ImageCache()
+            self._loaded = None
+
+    def __enter__(self) -> Sam3Model:
+        return self
+
+    def __exit__(self, *args: object) -> None:
+        self.close()
+
+
+def load_model(
+    *, weights_path: PathLike | None = None, precision: PrecisionPolicy = "fp32",
+    mode: PromptMode = "grounding", interactive_weights_path: PathLike | None = None,
+) -> Sam3Model:
+    """Load SAM 3 once for repeated file requests or a MedMLX cohort.
+
+    Use the returned model as a context manager or call its ``close()`` method.
+    Weights, precision and prompt mode stay fixed for the session.
+    """
+    options = model_options(
+        mode=mode, precision=precision, weights_path=weights_path,
+        interactive_weights_path=interactive_weights_path,
+    )
+    return Sam3Model(_load(options))
+
+
+def _run_case(
+    case: ImageRequest, loaded: _Loaded | None = None, cache: _ImageCache | None = None,
+    *, previous: _Selection | None = None,
+) -> RunResult:
+    """Check paths and decode before a one-shot load, then publish the requested outputs."""
+    video = case.frame_index is not None
+    location = case.path.expanduser().absolute()
+    source = location.resolve()
+    if not (source.exists() if video else source.is_file()):
+        kind = "video_path" if video else "image_path"
+        raise InvalidInputError(f"{kind} not found: {source}")
+    paths = output_paths(case, source)
+    session = cache
+    with measure_stage("preprocessing"):
+        image, frame_sources = _load_input_image(source, video=video, frame_index=case.frame_index or 0)
+        if frame_sources:
+            output_paths(case, source, frame_sources)
+        cache = _ImageCache() if cache is None else cache.for_image(
+            image, case.resolution, previous,
+        )
+    if loaded is None:
+        loaded = _load(case.options)
+    from sam3_mlx.model.interactive_image import InteractiveImage
+
+    logits = None
+    try:
+        with measure_stage("inference"):
+            if isinstance(loaded.model, InteractiveImage):
+                if cache.interactive is None:
+                    cache.interactive = loaded.model.encode(image)
+                masks, boxes_px, scores, logits = _interactive_mask(
+                    loaded.model, cache.interactive, case, image.size, previous,
+                )
+            else:
+                masks, boxes_px, scores = _segment_image(
+                    model=loaded.model, cache=cache, image=image, case=case,
+                )
     except (ValueError, RuntimeError, KeyError) as error:
         raise ModelExecutionError(f"sam3-mlx inference failed: {error}") from error
 
     if not np.isfinite(boxes_px).all() or not np.isfinite(scores).all():
         raise ModelExecutionError("sam3-mlx returned non-finite boxes or scores")
 
-    masks = _flatten_masks(masks_raw).astype(np.bool_, copy=False)
     num_detections, height, width = (int(size) for size in masks.shape)
+    box = case.box
+    points: JsonValue = None
+    labels: JsonValue = None
+    if len(case.points) == 1:
+        points, labels = list(case.points[0]), case.point_labels[0]
+    elif case.points:
+        points, labels = [list(point) for point in case.points], list(case.point_labels)
     details: dict[str, JsonValue] = {
-        "schema_version": PREDICTION_SCHEMA,
         "backend": "mlx",
         "input_kind": "video" if video else "image",
-        "input_path": resolved_input.as_posix(),
-        "frame_index": frame_index if video else None,
-        "prompt": prompt,
+        "input_path": source.as_posix(),
+        "frame_index": case.frame_index,
+        "prompt": case.prompt,
         "box_cxcywh_normalized": None if box is None else list(box),
-        "box_label": box_label if box is not None else None,
-        "point_xy_normalized": None if point is None else list(point),
-        "point_label": point_label if point is not None else None,
-        "confidence_threshold": confidence_threshold,
-        "resolution": resolution,
-        "precision": policy,
-        "checkpoint_path": checkpoint.as_posix(),
-        "weights_revision": weights_revision(directory),
+        "box_label": case.box_label if box is not None else None,
+        "point_xy_normalized": points,
+        "point_label": labels,
+        "confidence_threshold": case.threshold,
+        "resolution": case.resolution,
+        "precision": loaded.options.precision,
+        "checkpoint_path": loaded.checkpoint.as_posix(),
+        "weights_revision": loaded.revision,
         "num_detections": num_detections,
         "mask_height": height,
         "mask_width": width,
@@ -458,19 +584,27 @@ def run(
         "scores": scores.tolist(),
         "object_ids": list(range(num_detections)) if video else None,
     }
-    record = json.dumps(details, indent=2, sort_keys=True, allow_nan=False) + "\n"
-    publish({
-        paths["mask"]: lambda path: np.save(path, masks, allow_pickle=False),
-        paths["detections"]: lambda path: path.write_text(record, encoding="utf-8"),
-    })
-    return {
-        "outputs": {role: path.as_posix() for role, path in paths.items()},
-        "artifacts": {
-            "mask": artifact(kind="binary_mask", coordinate_space="pixel", labels=[]),
-            "detections": artifact(kind="detection_set", coordinate_space="pixel"),
-        },
-        "details": details,
-    }
+    steps: tuple[tuple[int, bool], ...] = ()
+    if loaded.interactive_checkpoint is not None:
+        details.update({
+            "mode": "interactive",
+            "score_type": "predicted_iou",
+            "interactive_checkpoint_path": loaded.interactive_checkpoint.as_posix(),
+            "interactive_weights_revision": loaded.interactive_revision,
+        })
+        if previous is not None:
+            steps = (*previous.steps, (len(previous.case.points), previous.logits is not None))
+            details["refinements"] = [
+                {"previous_clicks": count, "used_mask": used} for count, used in steps
+            ]
+    result = write_prediction(paths["mask"].parent, case, source, masks, details, frame_sources)
+    # A failed write must leave the last published target available for another edit.
+    if session is not None and loaded.interactive_checkpoint is not None:
+        session.selection = (
+            _Selection(replace(case, path=location), cache.key, logits, steps)
+            if cache.key is not None else None
+        )
+    return result
 
 
-__all__ = ["MODEL", "run"]
+__all__ = ["MODEL", "Sam3Model", "load_model", "run"]

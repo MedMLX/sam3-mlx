@@ -15,6 +15,7 @@ from __future__ import annotations
 import os
 from collections import OrderedDict
 from collections.abc import Generator, Mapping, Sequence
+from numbers import Integral
 from typing import Protocol, TypedDict, cast
 
 import mlx.core as mx
@@ -24,9 +25,12 @@ from PIL import Image
 
 from sam3_mlx.mlx_runtime import evaluate_boundary
 from sam3_mlx.model.io_utils import VideoFrameSource, load_video_frames
+from sam3_mlx.model.prompt_state import (
+    ProcessorState, fresh_prompt_state, prompt_values, validate_threshold,
+)
+from sam3_mlx.model.sam3_image_processor import ProcessorModel, Sam3Processor
 from sam3_mlx.tracking import LOW_SCORE_THRESH, VideoTracker
 
-type ProcessorState = dict[str, object]
 type PromptCoordinates = NDArray[np.float32]
 type PromptLabels = NDArray[np.bool_]
 
@@ -116,7 +120,14 @@ class VideoOutputs(TypedDict):
 class _ImageProcessor(Protocol):
     """The ``Sam3Processor`` methods a session uses; ``predict`` reads ``confidence_threshold``."""
 
-    confidence_threshold: float
+    @property
+    def confidence_threshold(self) -> float:
+        """Score cutoff used by the next prediction."""
+        ...
+
+    @confidence_threshold.setter
+    def confidence_threshold(self, value: float) -> None:
+        ...
 
     def set_image(self, image: Image.Image) -> ProcessorState:
         """Encode one video frame as image-processor state."""
@@ -186,19 +197,17 @@ def _validate_frame_feature_cache_size(value: object) -> int:
     return value
 
 
-def _validate_threshold(value: float) -> float:
-    """Require a score threshold in [0, 1]."""
-    if not 0.0 <= value <= 1.0:
-        raise ValueError("Confidence threshold must be between 0.0 and 1.0.")
-    return value
+def _integer(value: object, name: str) -> int:
+    """Accept Python and NumPy integer indices without truncating floats."""
+    if isinstance(value, bool) or not isinstance(value, Integral):
+        raise ValueError(f"{name} must be an integer.")
+    return int(value)
 
 
 def _default_processor(
     image_model: object, *, resolution: int, confidence_threshold: float,
 ) -> _ImageProcessor:
     """Build a ``Sam3Processor`` for a SAM 3 image model."""
-    from sam3_mlx.model.sam3_image_processor import ProcessorModel, Sam3Processor
-
     return Sam3Processor(
         cast(ProcessorModel, image_model),
         resolution=resolution,
@@ -237,7 +246,7 @@ class Sam3VideoInference:
         """Configure independent-frame inference and its bounded feature cache."""
         self.image_model = image_model
         self.resolution = resolution
-        self.confidence_threshold = _validate_threshold(confidence_threshold)
+        self.confidence_threshold = validate_threshold(confidence_threshold)
         self.processor_factory: ProcessorFactory = (
             _default_processor if processor_factory is None else processor_factory
         )
@@ -259,6 +268,8 @@ class Sam3VideoInference:
         image processor. With ``track``, ``propagate_in_video`` returns persistent
         track ids (see there).
         """
+        if type(track) is not bool:
+            raise ValueError("track must be a boolean.")
         processor = self.processor_factory(
             self.image_model,
             resolution=self.resolution,
@@ -297,8 +308,9 @@ class Sam3VideoInference:
     ) -> tuple[int, VideoOutputs]:
         """Set the session's prompt, replacing any earlier one, and segment ``frame_idx``.
 
-        Text, boxes and points may be combined; they are applied in that order. In a
-        tracked session the new prompt also ends the current tracking run.
+        Text, boxes and points may be combined in that order. A successful
+        prediction replaces the previous prompt and, in a tracked session,
+        ends the current tracking run.
 
         Args:
             inference_state: Session from ``init_state``.
@@ -308,7 +320,7 @@ class Sam3VideoInference:
                 top-left corner, normalized to [0, 1] when ``rel_coordinates`` else in
                 pixels of the original frame.
             box_labels: ``(N,)`` booleans (True positive, False negative); all positive
-                by default. Values are cast to bool, so any nonzero number is True.
+                by default. Finite nonzero numbers count as True.
             points: ``(N, 2)`` (x, y) points with the same units as the boxes.
             point_labels: ``(N,)`` booleans for the points; all positive by default.
             rel_coordinates: Whether box and point coordinates are normalized.
@@ -323,9 +335,11 @@ class Sam3VideoInference:
                 coordinates fall outside the image, or the threshold is outside [0, 1].
             IndexError: If ``frame_idx`` is out of range.
         """
-        self._assert_frame_idx(inference_state, frame_idx, name="frame_index")
-        if text_str is None and boxes_xywh is None and points is None:
-            raise ValueError("add_prompt requires text, boxes_xywh, or points.")
+        frame_idx = self._frame_index(inference_state, frame_idx, name="frame_index")
+        if text_str is not None and (type(text_str) is not str or not text_str.strip()):
+            raise ValueError("text_str must contain a nonblank prompt.")
+        if type(rel_coordinates) is not bool:
+            raise ValueError("rel_coordinates must be a boolean.")
 
         boxes_cxcywh, labels = _coerce_boxes(
             boxes_xywh=boxes_xywh,
@@ -342,20 +356,26 @@ class Sam3VideoInference:
             orig_width=inference_state["orig_width"],
         )
 
-        inference_state["text_prompt"] = text_str
-        inference_state["box_prompt"] = boxes_cxcywh
-        inference_state["box_labels"] = labels
-        inference_state["point_prompt"] = points_xy
-        inference_state["point_labels"] = labels_point
-        inference_state["prompt_frame_idx"] = frame_idx
+        if text_str is None and boxes_cxcywh is None and points_xy is None:
+            raise ValueError("add_prompt requires text, boxes_xywh, or points.")
+        candidate: VideoInferenceState = {
+            **inference_state,
+            "text_prompt": text_str,
+            "box_prompt": boxes_cxcywh,
+            "box_labels": labels,
+            "point_prompt": points_xy,
+            "point_labels": labels_point,
+            "prompt_frame_idx": frame_idx,
+        }
+        outputs = self._run_frame_prompt(
+            inference_state=candidate,
+            frame_idx=frame_idx,
+            threshold=self._output_threshold(output_prob_thresh),
+        )
+        inference_state.update(candidate)
         tracker = inference_state["tracker"]
         if tracker is not None:
             tracker.reset()
-        outputs = self._run_frame_prompt(
-            inference_state=inference_state,
-            frame_idx=frame_idx,
-            output_prob_thresh=output_prob_thresh,
-        )
         return frame_idx, outputs
 
     def propagate_in_video(
@@ -394,6 +414,8 @@ class Sam3VideoInference:
             ValueError: If ``max_frame_num_to_track`` is negative.
             IndexError: If the start frame is out of range.
         """
+        if type(reverse) is not bool:
+            raise ValueError("reverse must be a boolean.")
         tracker = inference_state["tracker"]
         order = self._get_processing_order(
             inference_state,
@@ -401,23 +423,23 @@ class Sam3VideoInference:
             max_frame_num_to_track=max_frame_num_to_track,
             reverse=reverse,
         )
+        threshold = self._output_threshold(output_prob_thresh)
+        detection_threshold = threshold
+        if tracker is not None:
+            # The processor uses > in FP32. Fetch the boundary as well so
+            # ByteTrack can apply its own inclusive score tests.
+            lower = np.float32(min(threshold, LOW_SCORE_THRESH))
+            detection_threshold = float(np.nextafter(lower, np.float32(0)))
         for offset, frame_idx in enumerate(order):
-            upcoming = order[offset + 1 :]
-            if tracker is None:
-                yield frame_idx, self._run_frame_prompt(
-                    inference_state=inference_state,
-                    frame_idx=frame_idx,
-                    output_prob_thresh=output_prob_thresh,
-                    upcoming=upcoming,
-                )
-                continue
-            threshold = self._output_threshold(output_prob_thresh)
             outputs = self._run_frame_prompt(
                 inference_state=inference_state,
                 frame_idx=frame_idx,
-                output_prob_thresh=min(threshold, LOW_SCORE_THRESH),
-                upcoming=upcoming,
+                threshold=detection_threshold,
+                upcoming=order[offset + 1 :],
             )
+            if tracker is None:
+                yield frame_idx, outputs
+                continue
             yield frame_idx, _track_outputs(
                 tracker,
                 frame_idx,
@@ -442,11 +464,13 @@ class Sam3VideoInference:
                 "No prompt has been added. Add a prompt on a frame before propagation."
             )
         start = prompt_frame_idx if start_frame_idx is None else start_frame_idx
-        self._assert_frame_idx(inference_state, start, name="start_frame_index")
+        start = self._frame_index(inference_state, start, name="start_frame_index")
         num_frames = inference_state["num_frames"]
-        max_frames = num_frames if max_frame_num_to_track is None else max_frame_num_to_track
+        max_frames = num_frames if max_frame_num_to_track is None else _integer(
+            max_frame_num_to_track, "max_frame_num_to_track"
+        )
         if max_frames < 0:
-            raise ValueError("max_frame_num_to_track must be non-negative.")
+            raise ValueError("max_frame_num_to_track must be a non-negative integer.")
         if reverse:
             end = max(start - max_frames, 0)
             return range(start - 1, end - 1, -1)
@@ -457,7 +481,7 @@ class Sam3VideoInference:
         self,
         inference_state: VideoInferenceState,
         frame_idx: int,
-        output_prob_thresh: float | None,
+        threshold: float,
         upcoming: range = range(0),
     ) -> VideoOutputs:
         """Segment one frame with the session's text, box and point prompts."""
@@ -481,14 +505,18 @@ class Sam3VideoInference:
         points = inference_state["point_prompt"]
         point_labels = inference_state["point_labels"]
         if points is not None and point_labels is not None:
-            for point, label in zip(points, point_labels, strict=True):
+            if isinstance(processor, Sam3Processor):
                 frame_state = processor.add_point_prompt(
-                    [float(value) for value in point],
-                    bool(label),
-                    frame_state,
-                    run_grounding=False,
+                    points.tolist(), point_labels.tolist(), frame_state, run_grounding=False,
                 )
-        processor.confidence_threshold = self._output_threshold(output_prob_thresh)
+            else:
+                # Custom processors implement the single-point video protocol.
+                for point, label in zip(points, point_labels, strict=True):
+                    frame_state = processor.add_point_prompt(
+                        [float(value) for value in point], bool(label),
+                        frame_state, run_grounding=False,
+                    )
+        processor.confidence_threshold = threshold
         frame_state = processor.predict(frame_state)
         return _state_to_video_outputs(
             frame_state,
@@ -500,7 +528,7 @@ class Sam3VideoInference:
         """Return the requested score threshold, or the model default when None."""
         if output_prob_thresh is None:
             return self.confidence_threshold
-        return _validate_threshold(output_prob_thresh)
+        return validate_threshold(output_prob_thresh)
 
     def _frame_image_state(
         self, inference_state: VideoInferenceState, frame_idx: int, upcoming: range,
@@ -519,25 +547,34 @@ class Sam3VideoInference:
             cache.reserve(upcoming)
             encoded = inference_state["processor"].set_image(frame)
             cache.store(frame_idx, encoded, upcoming)
-        frame_state = dict(encoded)
-        if "backbone_out" in frame_state:
-            frame_state["backbone_out"] = dict(
-                cast(Mapping[str, object], frame_state["backbone_out"])
-            )
-        return frame_state
+        return fresh_prompt_state(encoded)
 
     @staticmethod
-    def _assert_frame_idx(
+    def _frame_index(
         inference_state: VideoInferenceState,
-        frame_idx: int,
+        frame_idx: object,
         name: str,
-    ) -> None:
+    ) -> int:
         """Reject frame indices outside the loaded video."""
+        index = _integer(frame_idx, name)
         num_frames = inference_state["num_frames"]
-        if not 0 <= frame_idx < num_frames:
+        if not 0 <= index < num_frames:
             raise IndexError(
                 f"{name} {frame_idx} is out of range for {num_frames} frames."
             )
+        return index
+
+
+def _prompt_labels(values: object | None, count: int, kind: str) -> PromptLabels:
+    """Own the label buffer so edits to a caller's arrays cannot change a prompt."""
+    if values is None:
+        return np.ones(count, dtype=bool)
+    labels = np.atleast_1d(np.asarray(values))
+    if labels.shape != (count,):
+        raise ValueError(f"{kind}_labels must have one label per {kind}.")
+    if labels.dtype.kind not in "biuf" or not np.isfinite(labels).all():
+        raise ValueError(f"{kind}_labels must be booleans or finite numbers.")
+    return labels.astype(np.bool_, copy=True)
 
 
 def _coerce_boxes(
@@ -562,35 +599,29 @@ def _coerce_boxes(
             raise ValueError("bounding_box_labels require bounding_boxes.")
         return None, None
 
-    boxes = np.asarray(boxes_xywh, dtype=np.float32)
+    boxes = prompt_values(boxes_xywh, "bounding_boxes", allow_empty=True)
     if boxes.ndim == 1:
         boxes = boxes[None, :]
     if boxes.ndim != 2 or boxes.shape[1] != 4:
         raise ValueError(f"bounding_boxes must have shape (N, 4), got {boxes.shape}.")
-    if not np.isfinite(boxes).all():
-        raise ValueError("bounding_boxes must contain only finite values.")
-
-    if rel_coordinates:
-        normalized = boxes
-    else:
-        scale = np.array([orig_width, orig_height, orig_width, orig_height])
-        normalized = boxes / scale[None, :]
+    # Validate before narrowing. FP32 can hide a small overrun and adding
+    # two integer pixel coordinates can wrap.
+    bounds = (1, 1) if rel_coordinates else (orig_width, orig_height)
+    coordinates = boxes if boxes.dtype.kind == "f" else boxes.astype(np.float64)
     if (
-        (normalized[:, :2] < 0).any()
-        or (normalized[:, 2:] < 0).any()
-        or (normalized[:, 0] + normalized[:, 2] > 1).any()
-        or (normalized[:, 1] + normalized[:, 3] > 1).any()
+        (coordinates < 0).any()
+        or (coordinates > bounds * 2).any()
+        or (coordinates[:, :2] + coordinates[:, 2:] > bounds).any()
     ):
         raise ValueError("bounding_boxes must be within the image bounds.")
+    boxes = boxes.astype(np.float32, copy=False)
+    normalized = boxes if rel_coordinates else boxes / np.array(bounds * 2)
+    if (normalized[:, 2:].astype(np.float32, copy=False) <= 0).any():
+        raise ValueError("bounding_boxes must have positive width and height.")
 
-    if box_labels is None:
-        labels = np.ones((normalized.shape[0],), dtype=bool)
-    else:
-        labels = np.asarray(box_labels, dtype=bool)
-        if labels.ndim == 0:
-            labels = labels[None]
-        if labels.shape != (normalized.shape[0],):
-            raise ValueError("bounding_box_labels must have one label per box.")
+    labels = _prompt_labels(box_labels, len(normalized), "box")
+    if not len(normalized):
+        return None, None
 
     boxes_cxcywh = normalized.astype(np.float32)
     boxes_cxcywh[:, 0] = normalized[:, 0] + normalized[:, 2] / 2.0
@@ -620,30 +651,21 @@ def _coerce_points(
             raise ValueError("point_labels require points.")
         return None, None
 
-    points_array = np.asarray(points, dtype=np.float32)
+    points_array = prompt_values(points, "points", allow_empty=True)
     if points_array.ndim == 1:
         points_array = points_array[None, :]
     if points_array.ndim != 2 or points_array.shape[1] != 2:
         raise ValueError(f"points must have shape (N, 2), got {points_array.shape}.")
-    if not np.isfinite(points_array).all():
-        raise ValueError("points must contain only finite values.")
-
-    if rel_coordinates:
-        normalized = points_array
-    else:
-        scale = np.array([orig_width, orig_height], dtype=np.float32)
-        normalized = points_array / scale[None, :]
-    if (normalized < 0).any() or (normalized > 1).any():
+    bounds = (1, 1) if rel_coordinates else (orig_width, orig_height)
+    if (points_array < 0).any() or (points_array > bounds).any():
         raise ValueError("points must be within the image bounds.")
 
-    if point_labels is None:
-        labels = np.ones((normalized.shape[0],), dtype=bool)
-    else:
-        labels = np.asarray(point_labels, dtype=bool)
-        if labels.ndim == 0:
-            labels = labels[None]
-        if labels.shape != (normalized.shape[0],):
-            raise ValueError("point_labels must have one label per point.")
+    labels = _prompt_labels(point_labels, len(points_array), "point")
+    if not len(points_array):
+        return None, None
+    normalized = points_array.astype(np.float32, copy=True)
+    if not rel_coordinates:
+        normalized /= np.array(bounds, dtype=np.float32)
     return normalized, labels
 
 
@@ -668,10 +690,14 @@ def _state_to_video_outputs(
     masks = np.asarray(masks_value)
     if masks.ndim == 4 and masks.shape[1] == 1:
         masks = masks[:, 0]
-    if masks.ndim != 3:
-        raise ValueError(f"masks must have shape (N, H, W), got {masks.shape}.")
+    if masks.ndim != 3 or masks.shape[1:] != (orig_height, orig_width):
+        raise ValueError(
+            f"masks must have shape (N, {orig_height}, {orig_width}), got {masks.shape}."
+        )
     count = masks.shape[0]
-    scores = np.asarray(scores_value, dtype=np.float32).reshape(-1)
+    scores = np.asarray(scores_value, dtype=np.float32)
+    if scores.shape == (count, 1):
+        scores = scores[:, 0]
     if scores.shape != (count,):
         raise ValueError(f"scores must have shape ({count},), got {scores.shape}.")
     boxes = np.asarray(boxes_value, dtype=np.float32)
@@ -679,6 +705,10 @@ def _state_to_video_outputs(
         raise ValueError(
             f"boxes must have shape ({count}, 4) to match the masks, got {boxes.shape}."
         )
+    if not np.isfinite(boxes).all() or not np.isfinite(scores).all():
+        raise ValueError("Video boxes and scores must be finite.")
+    if masks.dtype.kind == "f" and not np.isfinite(masks).all():
+        raise ValueError("Video masks must be finite.")
     boxes_xywh = np.empty_like(boxes)
     boxes_xywh[:, 0] = boxes[:, 0] / orig_width
     boxes_xywh[:, 1] = boxes[:, 1] / orig_height

@@ -393,6 +393,28 @@ def test_sixteen_bit_png_path_is_rejected(tmp_path: Path) -> None:
         Sam3Processor(FakeModel(), resolution=14).set_image(path)
 
 
+@pytest.mark.parametrize("suffix", [".png", ".tiff"])
+@pytest.mark.parametrize("channels", [3, 4])
+def test_multichannel_depth_is_checked_before_decode(
+    tmp_path: Path, suffix: str, channels: int,
+) -> None:
+    """Pillow exposes both 8- and 16-bit color sources as RGB or RGBA."""
+    cv2 = pytest.importorskip("cv2")
+    pixels = np.repeat(_xray_pixels()[400:402, 300:303, :1], channels, axis=2)
+    path = tmp_path / ("frame" + suffix)
+    processor = Sam3Processor(FakeModel(), resolution=14)
+    assert cv2.imwrite(str(path), pixels)
+    assert processor.set_image(path)["original_width"] == 3
+
+    assert cv2.imwrite(str(path), pixels.astype(np.uint16) * 257)
+    with Image.open(path) as opened:
+        assert opened.mode in ("RGB", "RGBA")
+        with pytest.raises(ValueError, match="8-bit"):
+            processor.set_image(opened)
+    with pytest.raises(ValueError, match="8-bit"):
+        transform(path, resolution=14)
+
+
 def test_eight_bit_values_in_wider_dtypes_and_unit_floats_are_accepted() -> None:
     pixels = _xray_pixels()[400:402, 300:303, 0]
     expected = to_numpy(transform(pixels, resolution=14))
@@ -476,6 +498,10 @@ def test_set_image_batch_rejects_bare_path_string(tmp_path: Path) -> None:
     [
         ("box", [0.5, 0.5, float("nan"), 0.2], True, ValueError),
         ("box", [0.5, 0.5, 1.1, 0.2], True, ValueError),
+        ("box", [0.5, 0.5, 0.0, 0.2], True, ValueError),
+        ("point", [1 + 1e-10, 0.5], True, ValueError),
+        ("point", ["0.4", "0.5"], True, ValueError),
+        ("point", [False, True], True, ValueError),
         ("point", [0.5, 0.5], 1, TypeError),
     ],
 )
@@ -496,6 +522,50 @@ def test_single_prompts_reject_invalid_inputs_without_mutating_state(
     assert "geometric_prompt" not in state
     assert "language_features" not in backbone
     assert model.backbone.forward_text_calls == []
+
+
+@pytest.mark.parametrize("cache_size", [0, 2])
+def test_prompt_replacement_is_atomic_and_deferred_edits_invalidate_old_masks(cache_size: int) -> None:
+    """A failed prompt keeps the previous prediction and a pending prompt has none yet."""
+    model = FakeModel(_three_query_outputs(10.0))
+    processor = Sam3Processor(model, resolution=14, text_cache_size=cache_size)
+    state = processor.set_image(_real_rgb_image(8, 4))
+    processor.set_text_prompt("  shoe\t red  ", state)
+    assert model.backbone.forward_text_calls[-1] == ["shoe red"]
+    processor.add_point_prompt([0.5, 0.5], True, state)
+    before = to_numpy(state["masks"]).copy()
+    language = _language_outputs(state)
+    with pytest.raises(ValueError, match="text|prompt"):
+        processor.set_text_prompt("  ", state)
+    model.outputs = _three_query_outputs(float("nan"))
+    with pytest.raises(ValueError, match="non-finite"):
+        processor.set_text_prompt("another object", state)
+    with pytest.raises(ValueError, match="non-finite"):
+        processor.add_point_prompt([0.25, 0.15], False, state)
+    assert _language_outputs(state)["language_features"] is language["language_features"]
+    np.testing.assert_array_equal(to_numpy(state["masks"]), before)
+    prompt = state["geometric_prompt"]
+    assert isinstance(prompt, Prompt) and prompt.point_embeddings.shape[0] == 1
+
+    processor.add_point_prompt([0.4, 0.3], False, state, run_grounding=False)
+    assert {"boxes", "scores", "masks", "semantic_seg"}.isdisjoint(state)
+    model.outputs = _three_query_outputs(10.0)
+    assert processor.predict(state) is state
+    processor.set_text_prompt("shoe", state, run_grounding=False)
+    assert {"boxes", "scores", "masks", "semantic_seg"}.isdisjoint(state)
+    assert processor.predict(state) is state
+    prompt = state["geometric_prompt"]
+    assert isinstance(prompt, Prompt)
+    np.testing.assert_array_equal(to_numpy(prompt.point_labels), [[True], [False]])
+
+
+@pytest.mark.parametrize("value", [True, float("nan"), -0.1, 1.1])
+def test_invalid_threshold_cannot_change_an_existing_processor(value: float) -> None:
+    processor = Sam3Processor(FakeModel(_three_query_outputs(10.0)), resolution=14)
+    with pytest.raises(ValueError, match="threshold"):
+        processor.confidence_threshold = value
+    assert processor.confidence_threshold == 0.5
+    assert _state_array(processor.predict(_prompted_state(processor, (8, 4))), "scores").size == 2
 
 
 def test_batch_text_prompt_returns_per_image_outputs_with_sizes_and_thresholding() -> (
@@ -628,6 +698,28 @@ def test_batch_geometry_broadcasts_prompt_and_preserves_negative_labels(
     assert labels is not None
     np.testing.assert_allclose(to_numpy(embeddings), [[coordinates, coordinates]])
     np.testing.assert_array_equal(to_numpy(labels), [[False, False]])
+
+
+def test_point_sets_match_successive_edits_for_every_image() -> None:
+    """A mixed click set keeps order, signs and any existing point for every image."""
+    processor = Sam3Processor(FakeModel(), resolution=14)
+    images = [_real_rgb_image(4, 3), _real_rgb_image(2, 5)]
+    state = processor.set_image_batch(images)
+    processor.add_point_prompt([0.1, 0.2], True, state, run_grounding=False)
+    original = state["geometric_prompt"]
+    clicks = [[0.5, 0.6], [0.3, 0.4]]
+    with pytest.raises(ValueError, match="label"):
+        processor.add_point_prompt(clicks, [True], state, run_grounding=False)
+    assert state["geometric_prompt"] is original
+    processor.add_point_prompt(clicks, [False, True], state, run_grounding=False)
+    processor.add_point_prompt(clicks, False, state, run_grounding=False)
+    prompt = cast(Prompt, state["geometric_prompt"])
+    expected = np.array([[0.1, 0.2], *clicks, *clicks], dtype=np.float32)
+    np.testing.assert_array_equal(to_numpy(prompt.point_embeddings), np.stack([expected]*2, axis=1))
+    np.testing.assert_array_equal(
+        to_numpy(prompt.point_labels), [[True]*2, [False]*2, [True]*2, [False]*2, [False]*2],
+    )
+    assert not to_numpy(prompt.point_mask).any()
 
 
 def test_failed_set_image_preserves_previous_image_state(
@@ -915,6 +1007,24 @@ def test_large_mask_groups_preserve_resize_sigmoid_decisions(dtype: mx.Dtype) ->
     observed = _state_array(state, "masks")
     assert observed.dtype == mx.bool_
     np.testing.assert_array_equal(to_numpy(observed), to_numpy(expected))
+
+
+@pytest.mark.parametrize("size", [(1, 1), (3, 7), (29, 41)])
+def test_mask_batches_keep_pixel_order_on_strided_grids(size: tuple[int, int]) -> None:
+    """Exercise both reductions and expansion with zero ties and reversed source columns."""
+    from sam3_mlx.model.data_misc import interpolate
+
+    grid = np.arange(3 * 11 * 17, dtype=np.float32).reshape(3, 11, 17)
+    logits = mx.array((grid % 5 - 2) * 1e-7)[:, ::2, ::-1]
+    expected = mx.sigmoid(interpolate(logits[:, None], size)) > 0.5
+    batches = image_processor.MaskBatches(logits, *size, batch_bytes=8 * size[0] * size[1])
+    actual = mx.concat(list(batches), axis=0)
+    np.testing.assert_array_equal(to_numpy(actual), to_numpy(expected))
+
+
+def test_nonempty_prediction_requires_a_valid_mask_grid() -> None:
+    with pytest.raises(ValueError, match="positive height and width"):
+        image_processor.MaskBatches(mx.zeros((2, 0, 3)), 5, 7, batch_bytes=280).dense()
 
 
 _numpy_to_uint8 = cast(

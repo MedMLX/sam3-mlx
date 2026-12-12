@@ -118,6 +118,52 @@ def test_text_boxes_and_points_combine_in_one_prompt() -> None:
     np.testing.assert_allclose(processor.points[0][0], [0.5, 0.5])
 
 
+def test_propagation_keeps_the_submitted_geometry_when_the_caller_reuses_arrays() -> None:
+    """The UI can reuse its edit buffers without changing a running prompt."""
+    model, state, processor = _video_model(num_frames=2)
+    boxes = np.array([[0.1, 0.1, 0.2, 0.2]], dtype=np.float32)
+    points = np.array([[0.2, 0.2]], dtype=np.float32)
+    positive = np.array([True])
+    model.add_prompt(
+        state, frame_idx=0, boxes_xywh=boxes, box_labels=positive,
+        points=points, point_labels=positive,
+    )
+    boxes[:] = 0.3
+    points[:] = 0.8
+    positive[:] = False
+    list(model.propagate_in_video(state, start_frame_idx=1))
+    assert processor.boxes[0] == processor.boxes[1]
+    assert processor.points[0] == processor.points[1]
+
+
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        {"text_str": "   "},
+        {"text_str": 1},
+        {"points": np.empty((0, 2), dtype=np.float32)},
+        {"points": [[1 + 1e-10, 0.5]]},
+        {"points": [[True, False]]},
+        {"boxes_xywh": ["0.2", "0.1", "0.3", "0.4"]},
+        {"points": [[0.5, 0.5]], "rel_coordinates": "false"},
+        {"points": [[0.5, 0.5]], "point_labels": [float("nan")]},
+        {"boxes_xywh": [0.1, 0.2, 0.0, 0.4]},
+        {"boxes_xywh": [0.5, 0.1, 0.5 + 1e-10, 0.4]},
+        {"boxes_xywh": [-1e-50, 0.1, 0.5, 0.4]},
+        {"boxes_xywh": [0.1, 0.1, 1e-50, 0.4]},
+        {"boxes_xywh": [0.1, 0.2, 0.3, 0.4], "box_labels": ["false"]},
+        {"text_str": "object", "output_prob_thresh": True},
+    ],
+)
+def test_unusable_video_prompts_cannot_replace_a_valid_prompt(prompt: dict[str, object]) -> None:
+    model, state, processor = _video_model(num_frames=2)
+    model.add_prompt(state, frame_idx=1, text_str="object")
+    with pytest.raises(ValueError):
+        cast(Callable[..., object], model.add_prompt)(state, frame_idx=0, **prompt)
+    assert [idx for idx, _ in model.propagate_in_video(state)] == [1]
+    assert processor.texts[-1] == "object"
+
+
 @pytest.mark.parametrize(
     "prompt",
     [
@@ -136,6 +182,13 @@ def test_video_prompt_rejects_inconsistent_prompts(prompt: dict[str, object]) ->
         add_prompt(state, frame_idx=0, **prompt)
 
 
+def test_tracking_mode_rejects_truthy_strings() -> None:
+    """A serialized false value must not silently enable persistent IDs."""
+    model, state, _ = _video_model()
+    with pytest.raises(ValueError, match="track"):
+        cast(Callable[..., object], model.init_state)([state["frames"][0]], track="false")
+
+
 def test_output_threshold_applies_per_call_on_one_session_processor() -> None:
     """One processor serves the session; each call sets its own threshold."""
     model, state, processor = _video_model(num_frames=2)
@@ -143,6 +196,49 @@ def test_output_threshold_applies_per_call_on_one_session_processor() -> None:
     model.add_prompt(state, frame_idx=1, text_str="object")
     list(model.propagate_in_video(state, output_prob_thresh=0.1))
     assert processor.thresholds == [0.9, 0.4, 0.1]
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"start_frame_idx": 0.5}, {"start_frame_idx": True},
+        {"max_frame_num_to_track": 0.5}, {"max_frame_num_to_track": False},
+        {"reverse": "false"},
+        {"reverse": True, "output_prob_thresh": float("nan")},
+    ],
+)
+def test_invalid_propagation_parameters_are_checked_even_for_empty_ranges(
+    options: dict[str, object],
+) -> None:
+    model, state, processor = _video_model()
+    model.add_prompt(state, frame_idx=0, text_str="object")
+    with pytest.raises(ValueError):
+        list(cast(Callable[..., list[object]], model.propagate_in_video)(state, **options))
+    assert processor.thresholds == [0.4]
+
+
+@pytest.mark.parametrize(
+    ("field", "malformed"),
+    [
+        ("masks", np.ones((1, 3, 2), dtype=bool)),
+        ("masks", np.full((1, 2, 3), np.nan)),
+        ("scores", np.array([np.inf])),
+        ("boxes", np.array([[0.0, np.nan, 1.0, 1.0]])),
+    ],
+)
+def test_video_outputs_require_finite_detections_on_the_original_grid(
+    field: str, malformed: np.ndarray,
+) -> None:
+    prediction: dict[str, object] = {
+        "masks": np.ones((1, 2, 3), dtype=bool),
+        "boxes": np.array([[0.0, 0.0, 3.0, 2.0]]),
+        "scores": np.array([0.75]),
+    }
+    prediction[field] = malformed
+    model, state, _ = _video_model(prediction, width=3, height=2)
+    with pytest.raises(ValueError, match=field):
+        model.add_prompt(state, frame_idx=0, text_str="object")
+    assert state["prompt_frame_idx"] is None
 
 
 def test_video_outputs_use_the_official_frame_schema() -> None:

@@ -14,6 +14,7 @@ Run all proofs via `pytest tests/proofs/test_proofs.py` or individually with
 | `roi_align_bounds.smt2` | `QF_LIA` | Clamped bilinear neighbor indices satisfy `0 <= low <= high <= size - 1` and `high <= low + 1` for all `size >= 1`; inverted and degenerate box extents clamp to `>= 1`; factored SAM 3 tensor offsets stay inside `[0, N*C*H*W)` and `[0, K*C*PH*PW)`. |
 | `resize_weights.smt2` | `QF_LRA` | For any `in_size >= 1`, `0 < center < in_size`, `support >= 1.0`, and `0 < invscale <= 1.0`, the nearest source pixel falls inside `[start, stop)` with unnormalized weight `>= 0.5`, guaranteeing `total >= 0.5 > 0` and normalized weights in `[0, 1]`. |
 | `bounded_cache.smt2` | `QF_LIA` | For `maxsize >= 1`, `BoundedLRUCache` preserves `0 <= size <= maxsize` across `get`, `set`, `reserve` + `set`, and `clear`, and `reserve()` leaves `0 <= size < maxsize`. |
+| `component_union.smt2` | `QF_BV` | Each atomic update links a tile to a strictly smaller index. The replacement edge and any pending join preserve connectivity, as does skipping neighbors already connected through the tile above. |
 
 ## Hypothesis Properties
 

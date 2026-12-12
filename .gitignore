@@ -21,6 +21,7 @@ htmlcov/
 /models/
 /checkpoints/
 /outputs/
+/results/
 *.nii
 *.nii.gz
 *.dcm

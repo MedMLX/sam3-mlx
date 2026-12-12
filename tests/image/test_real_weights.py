@@ -10,12 +10,12 @@ weights, so it runs only when they are already on disk: in the MedMLX cache
 from __future__ import annotations
 
 import json
-import os
 from pathlib import Path
 
 import numpy as np
 import pytest
 from huggingface_hub import try_to_load_from_cache
+from medmlx_core.weights import cached_weights
 from PIL import Image
 
 from sam3_mlx import build_sam3_image_model
@@ -37,10 +37,9 @@ _MASK_AREA_TOLERANCE = 1e-3
 
 def _cached_checkpoint() -> Path | None:
     """Return the pinned checkpoint if either cache already holds it."""
-    cache = Path(os.environ.get("MEDMLX_ASSET_CACHE", Path.home() / ".cache/medmlx"))
-    medmlx = cache.expanduser() / "sam3" / _REPO.replace("/", "--") / "model.safetensors"
-    if medmlx.is_file():
-        return medmlx
+    directory = cached_weights("sam3")
+    if directory is not None:
+        return directory / "model.safetensors"
     hub = try_to_load_from_cache(_REPO, "model.safetensors", revision=_REVISION)
     return Path(hub) if isinstance(hub, str) else None
 

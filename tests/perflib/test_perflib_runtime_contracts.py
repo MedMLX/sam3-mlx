@@ -5,6 +5,7 @@ import numpy as np
 
 from sam3_mlx.mlx_runtime import to_numpy
 from sam3_mlx.perflib.connected_components import connected_components
+from sam3_mlx.perflib.small_components import small_components
 
 
 def test_connected_components_numpy_preserves_shape_and_eight_connectivity() -> None:
@@ -62,3 +63,22 @@ def test_connected_components_preserves_empty_spatial_dimensions() -> None:
     mask = np.zeros((1, 1, 0, 4), dtype=bool)
     labels, areas = connected_components(mask)
     assert labels.shape == areas.shape == mask.shape
+
+
+def test_device_area_filter_matches_scipy_on_strided_planes() -> None:
+    """Check dense runs, diagonal joins, separate planes and one-pixel borders."""
+    rng = np.random.default_rng(222)
+    data = np.zeros((6, 1, 73, 119), dtype=np.int32)
+    data[1] = -1
+    data[2, :, ::2, ::2] = 1
+    data[3, :, ::2, :] = 1
+    data[3, :, 1::4, 0] = 1
+    data[3, :, 3::4, -1] = 1
+    data[4:] = rng.random(data[4:].shape) < 0.41
+    for plane in (data, data[:, :, :1, :], data[:, :, :, :1]):
+        labels, areas = connected_components(plane[..., ::-1])
+        foreground = np.asarray(labels, dtype=np.int64) > 0
+        counts = np.asarray(areas, dtype=np.int64)
+        for cutoff in (1, 15, 256):
+            selected = small_components(mx.array(plane != 0)[..., ::-1], cutoff)
+            np.testing.assert_array_equal(to_numpy(selected), foreground & (counts <= cutoff))

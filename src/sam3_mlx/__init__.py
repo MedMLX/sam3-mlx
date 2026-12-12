@@ -6,7 +6,7 @@ from importlib import import_module
 from importlib.metadata import PackageNotFoundError, version as _package_version
 from typing import TYPE_CHECKING
 
-from sam3_mlx.medmlx import run
+from sam3_mlx.medmlx import load_model, run
 
 if TYPE_CHECKING:
     from sam3_mlx.model_builder import (
@@ -71,6 +71,7 @@ __all__ = [
     "build_sam3_predictor",
     "build_sam3_video_model",
     "build_sam3_video_predictor",
+    "load_model",
     "run",
 ]
 

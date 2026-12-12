@@ -19,6 +19,7 @@ from sam3_mlx.model.io_utils import (
     LazyVideoFileFrames,
     VideoFrames,
     load_video_frames,
+    sort_frame_paths,
 )
 
 
@@ -108,6 +109,27 @@ def test_high_bit_depth_frames_are_rejected(tmp_path: Path, source: str, mode: s
             load_video_frames([image])
 
 
+def test_folder_rejects_16_bit_rgb_when_a_later_frame_is_read(tmp_path: Path) -> None:
+    cv2 = pytest.importorskip("cv2")
+    frame = _real_frame((6, 4))
+    frame.save(tmp_path / "1.png")
+    assert cv2.imwrite(str(tmp_path / "2.png"), np.asarray(frame, dtype=np.uint16) * 257)
+    frames = load_video_frames(tmp_path)
+    try:
+        assert frames[0].size == (6, 4)
+        with pytest.raises(ValueError, match="8-bit"):
+            frames[1]
+    finally:
+        frames.close()
+
+
+@pytest.mark.parametrize("prefix", ["", "frame_"])
+def test_equivalent_frame_numbers_have_deterministic_order(prefix: str) -> None:
+    paths = [Path(prefix + name) for name in ("01.png", "1.jpg", "1.png", "2.png", "11.png")]
+    assert sort_frame_paths(paths[::-1]) == paths
+    assert sort_frame_paths(paths) == paths
+
+
 def test_pil_sequence_stores_rgb_copies() -> None:
     """PIL frames are converted to RGB copies, detached from the caller's images."""
     source = _real_frame((2, 1)).convert("L")
@@ -169,6 +191,7 @@ def _install_indexed_fake_cv2(
     *,
     reject_seek_at: int | None = None,
     fail_read_once_at: int | None = None,
+    reported_length: float | None = None,
 ) -> list[object]:
     captures: list[object] = []
 
@@ -186,7 +209,7 @@ def _install_indexed_fake_cv2(
 
         def get(self, field: int) -> float:
             assert field == 1
-            return float(len(decoded))
+            return float(len(decoded)) if reported_length is None else reported_length
 
         def set(self, field: int, value: float) -> bool:
             assert field == 4
@@ -321,6 +344,25 @@ def test_indexed_video_rejects_invalid_reads_without_caching_the_frame(
             assert getattr(captures[0], "position") == 1
     finally:
         frames.close()
+
+
+@pytest.mark.parametrize("length", [float("nan"), float("inf"), 0.0])
+def test_bad_frame_count_releases_capture(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, length: float,
+) -> None:
+    captures = _install_indexed_fake_cv2(monkeypatch, [], reported_length=length)
+    with pytest.raises(ValueError, match="frames"):
+        LazyVideoFileFrames(tmp_path / "video.mp4")
+    assert getattr(captures[0], "released") is True
+
+
+def test_invalid_frame_cache_does_not_leak_a_capture(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captures = _install_indexed_fake_cv2(monkeypatch, [np.asarray(_real_frame((4, 3)))])
+    with pytest.raises(ValueError, match="positive integer"):
+        LazyVideoFileFrames(tmp_path / "video.mp4", cache_size=0)
+    assert all(getattr(capture, "released") for capture in captures)
 
 
 def test_indexed_video_initialization_releases_capture_on_invalid_first_frame(

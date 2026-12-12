@@ -17,6 +17,7 @@ from sam3_mlx.checkpoint_loading import (
 )
 from sam3_mlx.checkpoint_mapping import flatten_model_parameters
 from sam3_mlx.mlx_runtime import evaluate_boundary
+from sam3_mlx.model.interactive_image import InteractiveImage
 from sam3_mlx.model.sam1_task_predictor import SAM3InteractiveImagePredictor
 from sam3_mlx.model.sam3_image import Sam3Image
 from sam3_mlx.model.sam3_video_inference import ProcessorFactory, Sam3VideoInference
@@ -32,8 +33,10 @@ from sam3_mlx.precision import (
 
 if TYPE_CHECKING:
     import mlx.core as mx
+    from mlx import nn
 
     from sam3_mlx.model.sam3_video_predictor import Sam3VideoPredictor
+    from sam3_mlx.precision import PrecisionPolicy
 
 # MedMLX model ID of the interactive head; medmlx-core resolves it to MedMLX/sam3-interactive.
 INTERACTIVE_WEIGHTS_ID = "sam3-interactive"
@@ -205,23 +208,42 @@ def build_sam3_image_model(
             model.load_weights(list(interactive.items()), strict=False)
     apply_precision_policy(model, policy)
     if checkpoint_path is not None:
-        # Materialize after the cast. A BF16 load evaluates one tensor at a time, so
-        # it holds at most one FP32 source tensor beyond the cast weights. FP32 has no
-        # cast, so it evaluates ~64 MB batches: one evaluation per tensor spent more
-        # time synchronizing than reading.
-        limit = 0 if policy == "bf16" else _LOAD_BATCH_BYTES
-        batch: list[mx.array] = []
-        size = 0
-        for value in flatten_model_parameters(model).values():
-            batch.append(value)
-            size += value.nbytes
-            if size >= limit:
-                evaluate_boundary(batch)
-                batch, size = [], 0
-        evaluate_boundary(batch)
+        _materialize_weights(model, policy)
     if eval_mode:
         model.eval()
     return model
+
+
+def _materialize_weights(model: nn.Module, policy: PrecisionPolicy) -> None:
+    """Evaluate after casting, retaining at most one source tensor for a BF16 cast."""
+    # In FP32, batching evaluations avoids synchronizing for every tensor.
+    limit = 0 if policy == "bf16" else _LOAD_BATCH_BYTES
+    batch: list[mx.array] = []
+    size = 0
+    for value in flatten_model_parameters(model).values():
+        batch.append(value)
+        size += value.nbytes
+        if size >= limit:
+            evaluate_boundary(batch)
+            batch, size = [], 0
+    evaluate_boundary(batch)
+
+
+def build_interactive_image(
+    checkpoint: PathLikeStr, head: PathLikeStr, precision: PrecisionPolicy,
+) -> InteractiveImage:
+    """Load the interactive runner after the caller has selected process precision."""
+    model = _assemble_sam3_image_components(
+        bpe_path=default_bpe_path(), enable_inst_interactivity=True, compile=False,
+    )
+    # Keep strict coverage of both files. Drop unused lazy weights before evaluation.
+    load_image_checkpoint(model, checkpoint, interactive_checkpoint_path=head)
+    interactive = InteractiveImage(model)
+    del model
+    apply_precision_policy(interactive, precision)
+    _materialize_weights(interactive, precision)
+    interactive.eval()
+    return interactive
 
 
 def build_sam3_video_predictor(

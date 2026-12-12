@@ -5,7 +5,6 @@ from __future__ import annotations
 from collections.abc import Iterable
 from typing import TYPE_CHECKING, Literal, TypeAlias, cast
 
-import mlx.core as mx
 from medmlx_core.errors import InvalidInputError
 from medmlx_core.precision_tiers import (
     Precision as TierPrecision,
@@ -23,11 +22,11 @@ from medmlx_core.precision_tiers import (
 from medmlx_core.precision_tiers import (
     request_precision as _request_tier_precision,
 )
-from mlx import nn
-from mlx.utils import tree_unflatten
 
 if TYPE_CHECKING:
+    import mlx.core as mx
     from medmlx_core.typing import MlxRuntime
+    from mlx import nn
 
 PrecisionPolicy: TypeAlias = Literal["fp32", "tf32", "bf16"]
 
@@ -37,20 +36,14 @@ _POLICY_TO_TIER: dict[PrecisionPolicy, TierPrecision] = {
     "bf16": "fast-bf16",
 }
 
-_POLICY_COMPUTE_DTYPE: dict[PrecisionPolicy, mx.Dtype] = {
-    "fp32": mx.float32,
-    "tf32": mx.float32,
-    "bf16": mx.bfloat16,
-}
-
 
 def parse_precision(value: object) -> PrecisionPolicy:
-    """Validate a precision name.
+    """Validate a precision name without loading MLX during MedMLX preflight.
 
     Raises:
         ValueError: The value is not ``"fp32"``, ``"tf32"`` or ``"bf16"``.
     """
-    for policy in _POLICY_COMPUTE_DTYPE:
+    for policy in _POLICY_TO_TIER:
         if value == policy:
             return policy
     raise ValueError(f"precision must be 'fp32', 'tf32' or 'bf16'; got {value!r}")
@@ -75,6 +68,8 @@ def check_matmul_precision(policy: PrecisionPolicy) -> None:
     Raises:
         ValueError: The process-wide setting disagrees with ``policy``.
     """
+    import mlx.core as mx
+
     tier = _POLICY_TO_TIER[policy]
     try:
         _check_tier_matmul_precision(tier, cast("MlxRuntime", mx))
@@ -89,7 +84,9 @@ def compute_dtype_for_policy(policy: PrecisionPolicy) -> mx.Dtype:
     residual parameters, normalization, and decoder feed-forward layers. The
     segmentation head stays FP32 to stabilize mask-logit zero crossings.
     """
-    return _POLICY_COMPUTE_DTYPE[policy]
+    import mlx.core as mx
+
+    return mx.bfloat16 if policy == "bf16" else mx.float32
 
 
 def dtype_name(dtype: mx.Dtype) -> str:
@@ -104,6 +101,8 @@ def model_precision(model: object) -> PrecisionPolicy:
 
 def cast_visual_input(image: mx.array, policy: PrecisionPolicy) -> mx.array:
     """Cast a normalized FP32 image exactly once at the visual-model boundary."""
+    import mlx.core as mx
+
     return _cast_tier_visual_input(
         image, _POLICY_TO_TIER[policy], mx=cast("MlxRuntime", mx)
     )
@@ -117,6 +116,8 @@ def apply_precision_policy(model: nn.Module, policy: PrecisionPolicy) -> None:
     for everything except the autocast projections, which cast their inputs to
     the BF16 weight dtype.
     """
+    import mlx.core as mx
+
     model.set_dtype(mx.float32)
     _configure_autocast_layers(model, bf16=policy == "bf16")
     setattr(model, "precision", policy)
@@ -134,6 +135,10 @@ def apply_precision_policy(model: nn.Module, policy: PrecisionPolicy) -> None:
 
 def _configure_autocast_layers(model: nn.Module, *, bf16: bool) -> None:
     """Select projection and normalization implementations for the precision policy."""
+    import mlx.core as mx
+    from mlx import nn
+    from mlx.utils import tree_unflatten
+
     from sam3_mlx.model.decoder import TransformerDecoderLayer
     from sam3_mlx.model.maskformer_segmentation import UniversalSegmentationHead
 

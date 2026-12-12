@@ -18,13 +18,18 @@ has the same size. High-bit-depth images are rejected rather than clipped to 8 b
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Sequence
+from contextlib import ExitStack
 from dataclasses import dataclass
+from math import isfinite
 from pathlib import Path
 from threading import Lock
 from typing import TYPE_CHECKING, Protocol
 
 from PIL import Image
+from PIL.PngImagePlugin import PngImageFile
+from PIL.TiffImagePlugin import BITSPERSAMPLE, TiffImageFile
 
 from sam3_mlx import Sam3MlxUnsupportedError
 from sam3_mlx.model.bounded_cache import BoundedLRUCache
@@ -77,18 +82,24 @@ EIGHT_BIT_HINT = (
 
 
 def reject_high_bit_depth(image: Image.Image, *, source: str) -> None:
-    """Raise ``ValueError`` for a Pillow mode that RGB conversion would clip.
-
-    Modes ``I``, ``I;16*`` and ``F`` hold more than 8 bits per sample.
-    """
-    if image.mode in {"I", "F"} or image.mode.startswith("I;16"):
+    """Reject high-depth samples before Pillow reduces color channels to 8 bits."""
+    # Color PNGs and TIFFs can report RGB or RGBA even for 16-bit source data.
+    # PNG decoder tiles are available only before the first pixel read.
+    high_depth = image.mode in {"I", "F"} or image.mode.startswith("I;16")
+    if isinstance(image, PngImageFile):
+        high_depth |= any(
+            isinstance(tile.args, str) and ";16" in tile.args for tile in image.tile
+        )
+    elif isinstance(image, TiffImageFile):
+        high_depth |= any(bits > 8 for bits in image.tag_v2.get(BITSPERSAMPLE, ()))
+    if high_depth:
         raise ValueError(
             f"{source} is a high-bit-depth image (Pillow mode {image.mode}); "
             f"{EIGHT_BIT_HINT}."
         )
 
 
-def open_rgb_image(path: Path) -> Image.Image:
+def open_rgb_image(path: str | os.PathLike[str]) -> Image.Image:
     """Decode an image file as an 8-bit RGB PIL image.
 
     Raises:
@@ -225,27 +236,25 @@ class LazyVideoFileFrames:
                 alternative="an image folder, or install 'sam3-mlx[video]'",
             ) from exc
         self.path = Path(video_path)
-        self._capture: cv2.VideoCapture = cv2.VideoCapture(str(self.path))
-        if not self._capture.isOpened():
-            self._capture.release()
-            raise ValueError(f"Could not open video: {self.path}")
-        self._length = int(self._capture.get(cv2.CAP_PROP_FRAME_COUNT))
-        if self._length <= 0:
-            self._capture.release()
-            raise ValueError(f"Video declares no frames: {self.path}")
         self._cache = BoundedLRUCache[int, Image.Image](cache_size)
         self._lock = Lock()
         self._closed = False
         self._next_decode_index: int | None = None
-        try:
+        with ExitStack() as cleanup:
+            self._capture: cv2.VideoCapture = cv2.VideoCapture(str(self.path))
+            cleanup.callback(self._capture.release)
+            if not self._capture.isOpened():
+                raise ValueError(f"Could not open video: {self.path}")
+            length = self._capture.get(cv2.CAP_PROP_FRAME_COUNT)
+            if not isfinite(length) or length < 1:
+                raise ValueError(f"Video declares no usable frames: {self.path}")
+            self._length = int(length)
             first = self._decode(0)
-        except RuntimeError:
-            self.close()
-            raise
-        self.orig_height = first.height
-        self.orig_width = first.width
-        self._cache[0] = first
-        self._next_decode_index = 1
+            self.orig_height = first.height
+            self.orig_width = first.width
+            self._cache[0] = first
+            self._next_decode_index = 1
+            cleanup.pop_all()
 
     def __len__(self) -> int:
         """Return the frame count declared by the container."""
@@ -371,8 +380,18 @@ def _load_pil_sequence(images: Sequence[object]) -> VideoFrames:
 
 
 def sort_frame_paths(frame_paths: list[Path]) -> list[Path]:
-    """Sort numerically by integer file stem, or by file name if any stem is not an integer."""
+    """Sort by integer file stem, or in natural stem order if any stem is not an integer.
+
+    Natural order compares digit runs as numbers, so ``slice_2`` precedes ``slice_10``.
+    Break ties by file name so the frame index never depends on directory order.
+    """
     try:
-        return sorted(frame_paths, key=lambda path: int(path.stem))
+        return sorted(frame_paths, key=lambda path: (int(path.stem), path.name))
     except ValueError:
-        return sorted(frame_paths, key=lambda path: path.name)
+        return sorted(
+            frame_paths,
+            key=lambda path: (
+                [int(part) if part.isdecimal() else part for part in re.split(r"(\d+)", path.stem)],
+                path.name,
+            ),
+        )

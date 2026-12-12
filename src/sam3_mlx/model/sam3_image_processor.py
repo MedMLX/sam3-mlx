@@ -3,14 +3,15 @@
 """Image-prompt processor: preprocessing, prompt state and result post-processing.
 
 ``Sam3Processor`` resizes 8-bit images to a square ``resolution`` x ``resolution``
-grid (without keeping the aspect ratio) on the host with the TorchVision-parity
+grid (without keeping the aspect ratio) on Metal with the TorchVision-parity
 FP32 bilinear resize, converts them to RGB float32 CHW and normalizes with mean
 0.5 and std 0.5 (values in [-1, 1]). Prompt boxes are normalized (cx, cy, w, h)
 and points normalized (x, y), both in [0, 1] relative to the original image.
 Predicted boxes are returned as (x0, y0, x1, y1) in original image pixels.
 """
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from dataclasses import dataclass, replace
 import os
 from functools import lru_cache
 from numbers import Integral
@@ -25,9 +26,12 @@ from PIL import Image
 from sam3_mlx.mlx_runtime import evaluate_boundary, scalar_int, to_numpy
 from sam3_mlx.model.bounded_cache import BoundedLRUCache
 from sam3_mlx.model.box_ops import box_cxcywh_to_xyxy
-from sam3_mlx.model.data_misc import FindStage, interpolate
+from sam3_mlx.model.data_misc import FindStage, interpolate, resize_binary, upsample_weights_1d
 from sam3_mlx.model.geometry_encoders import Prompt
-from sam3_mlx.model.io_utils import EIGHT_BIT_HINT, reject_high_bit_depth
+from sam3_mlx.model.io_utils import EIGHT_BIT_HINT, open_rgb_image, reject_high_bit_depth
+from sam3_mlx.model.prompt_state import (
+    PointInput, PointLabels, ProcessorState, fresh_prompt_state, prompt_values, validate_threshold,
+)
 from sam3_mlx.model.sam3_image import RawPrediction
 from sam3_mlx.precision import cast_visual_input, model_precision
 from sam3_mlx.resolutions import DEFAULT_IMAGE_RESOLUTION, PATCH_SIZE
@@ -37,7 +41,6 @@ IndexArray: TypeAlias = npt.NDArray[np.int64]
 WeightArray: TypeAlias = npt.NDArray[np.float32]
 ResizeWeights: TypeAlias = tuple[IndexArray, WeightArray]
 ImageSource: TypeAlias = str | os.PathLike[str] | Image.Image | npt.NDArray[np.generic]
-ProcessorState = dict[str, object]
 
 
 def _score_keep_indices(scores: mx.array, threshold: float) -> mx.array:
@@ -78,34 +81,61 @@ def _upsample_spatial(array: mx.array, img_h: int, img_w: int) -> mx.array:
     return interpolate(array, size=(img_h, img_w))
 
 
-def _upsample_boolean_masks(
-    out_masks: mx.array, img_h: int, img_w: int, batch_bytes: int
-) -> mx.array:
-    """Resize logits, apply the FP32 sigmoid and threshold in bounded mask groups.
+@dataclass(frozen=True, slots=True)
+class MaskBatches:
+    """Original-resolution masks in query order, resized only as they are consumed.
 
-    ``batch_bytes`` bounds one FP32 resized group's payload, with at least one
-    mask per group. The returned bool tensor still holds every retained mask.
+    The FP32 payload limit applies per group. A single mask is the minimum,
+    even if the original image is larger than the limit.
     """
-    count = out_masks.shape[0]
-    group = max(1, batch_bytes // (4 * img_h * img_w))
-    if count <= group:
-        return (
-            mx.sigmoid(
-                _upsample_spatial(out_masks.astype(mx.float32)[:, None], img_h, img_w)
-            )
-            > 0.5
-        )
-    result = mx.zeros((count, 1, img_h, img_w), dtype=mx.bool_)
-    for start in range(0, count, group):
-        stop = min(start + group, count)
-        probabilities = mx.sigmoid(
-            _upsample_spatial(
-                out_masks[start:stop].astype(mx.float32)[:, None], img_h, img_w
-            )
-        )
-        result[start:stop] = probabilities > 0.5
-        evaluate_boundary(result)
-    return result
+
+    logits: mx.array
+    height: int
+    width: int
+    batch_bytes: int
+
+    @property
+    def shape(self) -> tuple[int, int, int]:
+        """Shape on disk after removing the singleton mask channel."""
+        return self.logits.shape[0], self.height, self.width
+
+    @property
+    def batch_size(self) -> int:
+        """Maximum number of masks to resize together."""
+        return max(1, self.batch_bytes // (4 * self.height * self.width))
+
+    def __iter__(self) -> Iterator[mx.array]:
+        """Yield Boolean (N, 1, H, W) blocks with upstream FP32 sigmoid rounding."""
+        count, in_h, in_w = self.logits.shape
+        if count == 0:
+            return
+        if min(in_h, in_w, self.height, self.width) < 1:
+            raise ValueError("Mask grids must have positive height and width")
+        for start in range(0, count, self.batch_size):
+            block = self.logits[start : start + self.batch_size, None]
+            yield resize_binary(block, (self.height, self.width), sigmoid=True)
+
+    def dense(self) -> mx.array:
+        """Assemble the complete Boolean tensor requested by ``Sam3Processor.predict``."""
+        count, height, width = self.shape
+        if 0 < count <= self.batch_size:
+            return next(iter(self))
+        result = mx.zeros((count, 1, height, width), dtype=mx.bool_)
+        for index, block in enumerate(self):
+            start = index * self.batch_size
+            result[start : start + block.shape[0]] = block
+            evaluate_boundary(result)
+        return result
+
+
+@dataclass(frozen=True, slots=True)
+class ImageDetections:
+    """Filtered pixel XYXY boxes, scores and mask batches for one input image."""
+
+    boxes: mx.array
+    scores: mx.array
+    masks: MaskBatches
+    semantic_logits: mx.array
 
 
 def _validate_processor_resolution(resolution: object) -> int:
@@ -144,11 +174,13 @@ def _resize_weights_1d(in_size: int, out_size: int) -> ResizeWeights:
     invscale = np.float32(1.0 / float(scale)) if scale >= 1 else np.float32(1.0)
     out_indices = np.arange(out_size, dtype=np.float64)
     centers = ((out_indices + 0.5) * float(scale)).astype(np.float32)
+    # ATen computes the support edges in FP32 before adding the double 0.5.
+    # Widening earlier can include an extra source pixel at a rounding boundary.
     starts = np.maximum(
-        np.trunc(centers.astype(np.float64) - float(support) + 0.5).astype(np.int64), 0
+        np.trunc((centers - support).astype(np.float64) + 0.5).astype(np.int64), 0
     )
     stops = np.minimum(
-        np.trunc(centers.astype(np.float64) + float(support) + 0.5).astype(np.int64),
+        np.trunc((centers + support).astype(np.float64) + 0.5).astype(np.int64),
         in_size,
     )
     counts = stops - starts
@@ -165,24 +197,6 @@ def _resize_weights_1d(in_size: int, out_size: int) -> ResizeWeights:
         total = (total + weights[:, tap]).astype(np.float32)
     coefficients = (weights / total[:, None]).astype(np.float32)
     return _readonly_array(packed_indices), _readonly_array(coefficients)
-
-
-@lru_cache(maxsize=128)
-def _upsample_weights_1d(in_size: int, out_size: int) -> tuple[mx.array, mx.array]:
-    """Cache 2-tap bilinear upsample indices (int32) and weights (float32) on device."""
-    scale = np.float32(in_size / out_size)
-    source = (np.arange(out_size, dtype=np.float32) + np.float32(0.5)) * scale - np.float32(
-        0.5
-    )
-    raw0 = np.floor(source).astype(np.int64)
-    w1 = (source - raw0.astype(np.float32)).astype(np.float32)
-    w0 = (np.float32(1.0) - w1).astype(np.float32)
-    i0 = np.clip(raw0, 0, in_size - 1).astype(np.int32)
-    i1 = np.clip(raw0 + 1, 0, in_size - 1).astype(np.int32)
-    indices = mx.array(np.stack((i0, i1), axis=1), dtype=mx.int32)
-    coefficients = mx.array(np.stack((w0, w1), axis=1), dtype=mx.float32)
-    evaluate_boundary(indices, coefficients)
-    return indices, coefficients
 
 
 @lru_cache(maxsize=128)
@@ -289,8 +303,8 @@ def _resize_uint8_bilinear_mx(
     if (in_h, in_w) == (out_h, out_w):
         return image
     if out_h >= in_h and out_w >= in_w:
-        ix, wx = _upsample_weights_1d(in_w, out_w)
-        iy, wy = _upsample_weights_1d(in_h, out_h)
+        ix, wx = upsample_weights_1d(in_w, out_w)
+        iy, wy = upsample_weights_1d(in_h, out_h)
     else:
         ix, wx = _antialias_weights_1d_mx(in_w, out_w)
         iy, wy = _antialias_weights_1d_mx(in_h, out_h)
@@ -350,8 +364,8 @@ def _preprocess_rgb(image: Image.Image, resolution: int) -> mx.array:
 def transform(image: ImageSource, resolution: object) -> mx.array:
     """Preprocess one image: ``(3, resolution, resolution)`` float32 in [-1, 1].
 
-    The image is converted to 8-bit RGB, resized on the host with the FP32
-    bilinear reference (antialiased when shrinking and rounded to uint8 after
+    The image is converted to 8-bit RGB, resized on Metal with FP32 bilinear
+    interpolation (antialiased when shrinking and rounded to uint8 after
     resizing), scaled by 1/255 and normalized with mean 0.5 and std 0.5.
     Newer TorchVision versions may use a different native uint8 resize kernel.
 
@@ -405,10 +419,7 @@ def _as_pil_rgb_image(image: object) -> Image.Image:
         reject_high_bit_depth(image, source="The image")
         return image if image.mode == "RGB" else image.convert("RGB")
     if isinstance(image, (str, os.PathLike)):
-        with Image.open(os.fspath(image)) as opened:
-            reject_high_bit_depth(opened, source=os.fspath(image))
-            # convert() may return self for RGB; copy so close() cannot drop pixels.
-            return opened.convert("RGB").copy()
+        return open_rgb_image(os.fspath(image))
     if isinstance(image, np.ndarray):
         array = _numpy_to_uint8(cast(npt.NDArray[np.generic], image))
         if array.ndim == 3 and array.shape[-1] == 1:
@@ -417,12 +428,10 @@ def _as_pil_rgb_image(image: object) -> Image.Image:
     raise ValueError("Image must be a filesystem path, PIL image, or NumPy array.")
 
 
+_DETECTION_KEYS = ("boxes", "masks", "semantic_seg", "scores")
 _IMAGE_STATE_KEYS = (
     "geometric_prompt",
-    "boxes",
-    "masks",
-    "semantic_seg",
-    "scores",
+    *_DETECTION_KEYS,
     "original_height",
     "original_width",
     "original_heights",
@@ -445,23 +454,39 @@ def _image_count(state: ProcessorState) -> int:
     return 1 if sizes is None else len(sizes)
 
 
-def _empty_prompt(batch_size: int) -> Prompt:
-    """Return a geometry prompt with zero boxes (and points) for ``batch_size`` images."""
-    return Prompt.empty(batch_size)
+def _prompt_edit(state: ProcessorState) -> ProcessorState:
+    """Copy only the fields a prompt edit can change, preserving caller metadata."""
+    edit = fresh_prompt_state(state)
+    for key in _DETECTION_KEYS:
+        edit.pop(key, None)
+    # Prompt.append_* assigns new arrays, so sharing the old arrays is safe.
+    edit["geometric_prompt"] = (
+        replace(cast(Prompt, state["geometric_prompt"]))
+        if "geometric_prompt" in state else Prompt.empty(_image_count(state))
+    )
+    return edit
 
 
 def _parse_prompt(
-    coordinates: Sequence[float], label: bool, width: int
+    coordinates: PointInput, label: PointLabels, width: int
 ) -> tuple[mx.array, mx.array]:
-    """Validate one normalized box or point and return ``(1, 1, width)`` values and a ``(1, 1)`` label."""
-    values = np.asarray(coordinates, dtype=np.float32)
-    if values.shape != (width,):
-        raise ValueError(f"Prompt coordinates must have {width} values.")
-    if not np.isfinite(values).all() or np.any((values < 0) | (values > 1)):
+    """Prepare one box or a set of clicks for broadcasting over the image batch."""
+    values = prompt_values(coordinates, "Prompt coordinates")
+    if values.shape == (width,):
+        values = values[None, :]
+    elif width != 2 or values.ndim != 2 or values.shape[1] != 2:
+        raise ValueError(f"Each prompt must have {width} coordinates.")
+    if np.any((values < 0) | (values > 1)):
         raise ValueError("Prompt coordinates must be finite and normalized to [0, 1].")
-    if not isinstance(cast(object, label), (bool, np.bool_)):
+    values = values.astype(np.float32, copy=False)
+    if width == 4 and np.any(values[:, 2:] <= 0):
+        raise ValueError("Prompt boxes must have positive width and height.")
+    labels = np.asarray(label)
+    if labels.dtype != np.bool_ or (width == 4 and labels.ndim != 0):
         raise TypeError("Prompt labels must be positive/negative booleans.")
-    return mx.array(values.reshape(1, 1, width)), mx.array([[bool(label)]])
+    if labels.ndim > 0 and labels.shape != (len(values),):
+        raise ValueError("Provide one label per point or one boolean for all points.")
+    return mx.array(values[:, None, :]), mx.array(labels.reshape(-1, 1))
 
 
 def normalize_text_prompt_key(prompt: object) -> str:
@@ -565,8 +590,6 @@ class Sam3Processor:
         mask_batch_bytes: object = 64 * 1024**2,
     ) -> None:
         """Validate the resolution, threshold and text-cache settings."""
-        if not 0.0 <= confidence_threshold <= 1.0:
-            raise ValueError("Confidence threshold must be between 0.0 and 1.0.")
         cache_size = _validate_text_cache_size(text_cache_size)
         if (
             isinstance(mask_batch_bytes, bool)
@@ -582,12 +605,23 @@ class Sam3Processor:
             None if cache_size == 0 else BoundedLRUCache(cache_size)
         )
 
+    @property
+    def confidence_threshold(self) -> float:
+        """Detections must score strictly above this value."""
+        return self._confidence_threshold
+
+    @confidence_threshold.setter
+    def confidence_threshold(self, value: float) -> None:
+        self._confidence_threshold = validate_threshold(value)
+
     def _text_outputs_for_prompt(self, prompt: str) -> Mapping[str, mx.array]:
         """Return the prompt's text features, reusing the bounded cache by normalized prompt."""
+        key = normalize_text_prompt_key(prompt)
+        if not key:
+            raise ValueError("Text prompt must contain non-whitespace characters.")
         cache = self._text_cache
         if cache is None:
-            return self.model.backbone.forward_text([prompt])
-        key = normalize_text_prompt_key(prompt)
+            return self.model.backbone.forward_text([key])
         cached = cache.get(key)
         if cached is None:
             cached = self.model.backbone.forward_text([key])
@@ -692,6 +726,16 @@ class Sam3Processor:
             state=state,
         )
 
+    def _apply_prompt(
+        self, state: ProcessorState, edit: ProcessorState, run_grounding: bool,
+    ) -> ProcessorState:
+        """Commit a prediction only on success. A deferred edit has no detections yet."""
+        if run_grounding:
+            self.predict(edit)
+        state.clear()
+        state.update(edit)
+        return state
+
     def set_text_prompt(
         self,
         prompt: str,
@@ -701,46 +745,46 @@ class Sam3Processor:
     ) -> ProcessorState:
         """Set the text prompt for the image(s) in ``state`` and, by default, run ``predict``.
 
-        Raises ``ValueError`` if no image has been set.
+        A deferred edit clears previous detections. If prediction fails the
+        previous prompt and detections remain available. Raises ``ValueError``
+        for a blank prompt or missing image.
         """
         if "backbone_out" not in state:
             raise ValueError("You must call set_image before set_text_prompt")
 
         language = self._text_outputs_for_prompt(prompt)
-        cast(ProcessorState, state["backbone_out"]).update(language)
-        if "geometric_prompt" not in state:
-            state["geometric_prompt"] = _empty_prompt(_image_count(state))
-        return self.predict(state) if run_grounding else state
+        edit = _prompt_edit(state)
+        cast(ProcessorState, edit["backbone_out"]).update(language)
+        return self._apply_prompt(state, edit, run_grounding)
 
     def _add_geometry(
         self,
         kind: Literal["box", "point"],
-        coordinates: Sequence[float],
-        label: bool,
+        coordinates: PointInput,
+        label: PointLabels,
         state: ProcessorState,
         run_grounding: bool,
     ) -> ProcessorState:
-        """Validate one box or point, append it for every image and optionally run ``predict``."""
+        """Append geometry for every image and optionally run ``predict``."""
         if "backbone_out" not in state:
             method = "add_geometric_prompt" if kind == "box" else "add_point_prompt"
             raise ValueError(f"You must call set_image before {method}")
         width = 4 if kind == "box" else 2
         values, labels = _parse_prompt(coordinates, label, width)
         batch_size = _image_count(state)
-        backbone_out = cast(ProcessorState, state["backbone_out"])
+        edit = _prompt_edit(state)
+        backbone_out = cast(ProcessorState, edit["backbone_out"])
         if "language_features" not in backbone_out:
             # Geometry-only prompts use the text prompt "visual".
             backbone_out.update(self._text_outputs_for_prompt("visual"))
-        if "geometric_prompt" not in state:
-            state["geometric_prompt"] = _empty_prompt(batch_size)
-        geometric_prompt = cast(Prompt, state["geometric_prompt"])
-        values = mx.broadcast_to(values, (1, batch_size, width))
-        labels = mx.broadcast_to(labels, (1, batch_size))
+        geometric_prompt = cast(Prompt, edit["geometric_prompt"])
+        values = mx.broadcast_to(values, (values.shape[0], batch_size, width))
+        labels = mx.broadcast_to(labels, (values.shape[0], batch_size))
         if kind == "box":
             geometric_prompt.append_boxes(values, labels)
         else:
             geometric_prompt.append_points(values, labels)
-        return self.predict(state) if run_grounding else state
+        return self._apply_prompt(state, edit, run_grounding)
 
     def add_geometric_prompt(
         self,
@@ -763,16 +807,17 @@ class Sam3Processor:
 
     def add_point_prompt(
         self,
-        point: Sequence[float],
-        label: bool,
+        point: PointInput,
+        label: PointLabels,
         state: ProcessorState,
         *,
         run_grounding: bool = True,
     ) -> ProcessorState:
-        """Add a point prompt and, by default, run ``predict``.
+        """Add one or more clicks for the same target and, by default, run ``predict`` once.
 
-        The point is finite normalized ``[x, y]`` image coordinates in ``[0, 1]``;
-        the label is a boolean. As with boxes, the text prompt "visual" is used
+        Pass a normalized ``[x, y]`` pair or a sequence of pairs in ``[0, 1]``
+        and one boolean for all clicks or one per click. True marks foreground
+        and False marks background. The text prompt "visual" is used
         when none was given. For a batch state, the same prompt is appended to
         every image. Invalid prompts are rejected before the state is changed.
         """
@@ -811,6 +856,28 @@ class Sam3Processor:
         Raises:
             ValueError: Model predictions contain non-finite values.
         """
+        detections = self.predict_filtered(state)
+        results: dict[str, list[mx.array]] = {
+            "boxes": [], "masks": [], "scores": [], "semantic_seg": []
+        }
+        for item in detections:
+            results["boxes"].append(item.boxes)
+            results["masks"].append(item.masks.dense())
+            results["scores"].append(item.scores)
+            results["semantic_seg"].append(
+                _upsample_spatial(item.semantic_logits, item.masks.height, item.masks.width)
+            )
+        for key, values in results.items():
+            state[key] = values if "original_heights" in state else values[0]
+        return state
+
+    def predict_filtered(self, state: ProcessorState) -> list[ImageDetections]:
+        """Filter detections once, leaving the masks on the model grid until requested.
+
+        Returns one result per input image. Iterating each result's ``masks``
+        avoids holding the full stack at original resolution. The input state
+        retains its prompts and is not updated with detections.
+        """
         outputs = self.predict_raw(state)
         # Thresholding NaNs can hide failed inference as empty detections or masks.
         finite = mx.all(mx.stack([
@@ -829,23 +896,15 @@ class Sam3Processor:
                 f"Grounding returned {scores.shape[0]} images for a state with "
                 f"{len(sizes)} image sizes."
             )
-        semantic_seg = outputs["semantic_seg"]
-        results: dict[str, list[mx.array]] = {
-            "boxes": [], "masks": [], "scores": [], "semantic_seg": []
-        }
+        detections: list[ImageDetections] = []
         for index, (img_h, img_w) in enumerate(sizes):
             keep = _score_keep_indices(scores[index], self.confidence_threshold)
-            masks = _upsample_boolean_masks(
-                outputs["pred_masks"][index][keep], img_h, img_w, self.mask_batch_bytes
-            )
-            results["boxes"].append(
-                _boxes_to_original_xyxy(outputs["pred_boxes"][index][keep], img_h, img_w)
-            )
-            results["masks"].append(masks)
-            results["scores"].append(scores[index][keep])
-            results["semantic_seg"].append(
-                _upsample_spatial(semantic_seg[index : index + 1], img_h, img_w)
-            )
-        for key, values in results.items():
-            state[key] = values if batch_sizes is not None else values[0]
-        return state
+            detections.append(ImageDetections(
+                boxes=_boxes_to_original_xyxy(outputs["pred_boxes"][index][keep], img_h, img_w),
+                scores=scores[index][keep],
+                masks=MaskBatches(
+                    outputs["pred_masks"][index][keep], img_h, img_w, self.mask_batch_bytes,
+                ),
+                semantic_logits=outputs["semantic_seg"][index : index + 1],
+            ))
+        return detections

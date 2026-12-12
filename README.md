@@ -1,22 +1,22 @@
 <div align="center">
 
-# sam3-mlx
+# SAM 3
 
-Segment objects in images from text, box or point prompts with Meta's SAM 3 in native MLX.
+Segment objects in images or video frames with text, boxes or points.
 
 [![PyPI](https://img.shields.io/pypi/v/sam3-mlx)](https://pypi.org/project/sam3-mlx/)
 [![Python](https://img.shields.io/pypi/pyversions/sam3-mlx)](https://pypi.org/project/sam3-mlx/)
 [![Downloads](https://raw.githubusercontent.com/MedMLX/.github/badges/sam3-mlx.svg)](https://github.com/MedMLX/.github/blob/badges/README.md)
-[![License](https://img.shields.io/badge/License-SAM-lightgrey)](https://github.com/MedMLX/sam3-mlx/blob/v0.4.2/LICENSE)
+[![License](https://img.shields.io/badge/License-SAM-blue)](https://github.com/MedMLX/sam3-mlx/blob/v0.4.2/LICENSE)
 [![Apple Silicon](https://img.shields.io/badge/Apple_Silicon-MLX-black?logo=apple)](https://github.com/ml-explore/mlx)
 [![Hugging Face](https://img.shields.io/badge/%F0%9F%A4%97_Hugging_Face-weights-yellow)](https://huggingface.co/mlx-community/sam3-image)
-[![MedMLX](https://img.shields.io/badge/MedMLX-runtime-A51C30)](https://github.com/MedMLX/medmlx)
+[![MedMLX](https://img.shields.io/badge/MedMLX-A51C30)](https://github.com/MedMLX/medmlx)
 
-[Weights](https://huggingface.co/mlx-community/sam3-image) · [Upstream](https://github.com/facebookresearch/sam3) · [MedMLX](https://medmlx.org)
-
-<img src="https://raw.githubusercontent.com/MedMLX/sam3-mlx/main/docs/showcase.png" alt="An abdominal CT slice, the SAM 3 mask for the text prompt liver, and the AMOS22 reference liver label" width="100%">
+<a href="https://medmlx.org/models/sam3-mlx/"><img src="https://raw.githubusercontent.com/MedMLX/sam3-mlx/main/docs/showcase.png" alt="An abdominal CT slice, the SAM 3 mask for the text prompt liver, and the AMOS22 reference liver label" width="100%"></a>
 
 <sub>Abdominal CT and reference label from [AMOS22](https://zenodo.org/records/7262581), CC BY 4.0.</sub>
+
+[Model guide](https://medmlx.org/models/sam3-mlx/) · [Weights](https://huggingface.co/mlx-community/sam3-image) · [Original model](https://github.com/facebookresearch/sam3)
 
 </div>
 
@@ -27,6 +27,7 @@ Segment objects in images from text, box or point prompts with Meta's SAM 3 in n
 | Model | Weights download | Peak MLX memory | Measured on |
 | :--- | ---: | ---: | :--- |
 | `sam3` | 3.4 GB | 4.4 GB | One image at the default 1008-pixel resolution |
+| `sam3`, interactive runner | 3.4 GB + 17 MB | 2.7 GB | One foreground click on a radiograph at 1008 pixels |
 | `sam3`, tracked video | 3.4 GB | 4.7 GB | A tracked video session |
 
 ## Install
@@ -37,6 +38,9 @@ source .venv/bin/activate
 uv pip install "sam3-mlx>=0.4.2"
 ```
 
+For the interactive runner and repeated prompts, run `uv sync --locked`
+from the source checkout and use its `.venv` environment.
+
 ## Run
 
 ```python
@@ -46,11 +50,10 @@ result = run(image_path="astronaut.png", prompt="helmet", output_dir="out")
 print(result["outputs"]["mask"])
 ```
 
-Weights download from [`mlx-community/sam3-image`](https://huggingface.co/mlx-community/sam3-image)
-on first use (3.4 GB); `medmlx setup sam3` downloads them ahead of time. For local
-weights, pass the folder containing `model.safetensors` as `weights_path`.
+The first run downloads [`mlx-community/sam3-image`](https://huggingface.co/mlx-community/sam3-image)
+(3.4 GB). Use `medmlx setup sam3` to download the base model ahead of time.
 
-For a test image:
+Download the example image with
 
 ```sh
 curl -LO https://raw.githubusercontent.com/scikit-image/scikit-image/v0.25.2/skimage/data/astronaut.png
@@ -58,35 +61,68 @@ curl -LO https://raw.githubusercontent.com/scikit-image/scikit-image/v0.25.2/ski
 
 ### Inputs and outputs
 
+Grounding finds objects that match the supplied prompts. In the source
+checkout, interactive mode selects one object with a tight box or a foreground
+click. You can include foreground and background clicks in the same request.
+
 | Argument | Meaning |
 | --- | --- |
 | `image_path` or `video_path` | One 2D image Pillow can read, or an image folder or video with `frame_index` |
-| `output_dir` | Directory for `masks.npy` and `prediction.json` |
-| `prompt` | Free text, such as `"helmet"` |
-| `box_cxcywh_normalized` | `[center_x, center_y, width, height]` as fractions of the image size, between 0 and 1; width and height above 0 |
-| `point_xy_normalized` | `[x, y]` as fractions of the image size, between 0 and 1 |
-| `box_label`, `point_label` | Mark a prompt as positive (`True`) or negative |
-| `confidence_threshold` | 0.5 by default; only detections scoring above it are kept |
-| `resolution` | 1008 by default, upstream's input size; a positive multiple of 14 |
-| `frame_index` | The folder or video frame to segment |
-| `weights_path` | Optional folder containing `model.safetensors` |
-| `precision` | `"fp32"` (default), `"tf32"` or `"bf16"`; see [Precision](#precision) |
+| `output_dir` | Directory for the result files |
+| `overwrite` | Set to `True` to replace the requested files. Other files stay in place |
+| `save_union_mask` | Set to `True` to also save one PNG for all detections (source checkout) |
+| `mode` | `"grounding"` (default) or `"interactive"` |
+| `prompt` | Text such as `"helmet"` for grounding |
+| `box_cxcywh_normalized` | `[center_x, center_y, width, height]` in [0, 1] with positive width and height |
+| `box_label` | `True` for a foreground box. Grounding also accepts `False` |
+| `point_xy_normalized` | One `[x, y]` pair or a list of pairs in [0, 1], relative to image width and height |
+| `point_label` | `True` for foreground or `False` for background. Supply one value for all clicks or one per click |
+| `confidence_threshold` | Keep scores strictly above this value (default 0.5) |
+| `resolution` | 1008 by default. Grounding accepts other positive multiples of 14 |
+| `frame_index` | Zero-based index for a folder or video (default 0) |
+| `weights_path` | Optional folder containing the base `model.safetensors` |
+| `interactive_weights_path` | Optional folder containing the interactive head's `model.safetensors` |
+| `precision` | `"fp32"` (default), `"tf32"` or `"bf16"`. See [Precision](#precision) |
 
 | Output | File | Contents |
 | --- | --- | --- |
 | `mask` | `masks.npy` | Boolean `(N, height, width)`, one mask per detection, at the input image or frame resolution |
+| `union_mask` | `union_mask.png` | Optional grayscale mask. Pixels inside any detection are white (255). All others are black (0) |
 | `detections` | `prediction.json` | Pixel boxes `[x0, y0, x1, y1]`, scores, frame-local `object_ids` (video only, otherwise `null`) and the request settings |
 
-- **Prompts:** prompts given together are combined in one request.
-- **Images:** 2D and 8-bit, decoded with Pillow. DICOM, NIfTI and 3D volumes are not
-  read; export a slice to PNG first. 16- and 32-bit images are rejected rather than
-  clipped.
-- **Video:** `run` segments one `frame_index` per call, exactly like an image, with
-  frame-local object IDs. Video files need `uv pip install "sam3-mlx[video]>=0.4.2"`;
-  image folders do not.
-- **Return value:** `{"outputs": {...}, "artifacts": {...}, "details": {...}}`. `artifacts`
-  says both files are in pixel coordinates of the input image or frame; `details`
-  repeats the prediction metadata.
+- **Images** must be 8-bit. Window high-depth images before exporting a
+  slice from DICOM, NIfTI or a 3D volume to PNG.
+- **Video folders** use numeric or natural order (`slice_2` before `slice_10`).
+  Video files require `uv pip install "sam3-mlx[video]>=0.4.2"`.
+- **Results** include paths in `outputs`, pixel coordinate metadata in
+  `artifacts` and the contents of `prediction.json` in `details`. With no
+  detections the mask shape is `(0, height, width)` and the optional PNG is black.
+- **Interactive scores** estimate mask IoU. For a single click, the runner
+  selects the highest of three scores. It returns at most one nonempty mask
+  and its tight box with exclusive right and bottom edges.
+
+### Repeated prompts and corrections
+
+In the source checkout, `load_model` keeps the weights and the last image's
+features available across calls. Each `run` starts a new selection. In
+interactive mode, `refine` adds clicks to the last selection.
+
+```python
+from sam3_mlx import load_model
+
+with load_model(mode="interactive") as model:
+    first = model.run(image_path="astronaut.png", output_dir="first",
+                      point_xy_normalized=[0.51, 0.16], save_union_mask=True)
+    refined = model.refine(output_dir="refined", point_xy_normalized=[0.75, 0.70],
+                           point_label=False)
+    print(refined["outputs"]["union_mask"])
+```
+
+`refine` keeps the box, clicks, threshold and PNG setting. It uses the previous mask's
+logits when that mask was nonempty. The runner rereads the file and rejects
+edits if the pixels changed. Images over 64 MiB in RGB bypass caching and
+require a complete prompt with each `run`. Leaving the `with` block releases
+the model and cached features.
 
 ### Precision
 
@@ -109,7 +145,7 @@ each level is in the
 
 ### Python API
 
-To keep arrays in memory instead of writing files, use the model directly:
+Use `Sam3Processor` to work with MLX arrays in memory.
 
 ```python
 from sam3_mlx import build_sam3_image_model
@@ -129,12 +165,14 @@ and `scores` has shape `(N,)`. `build_sam3_image_model` and
 `compile=True` compiles the image graph with MLX, which can change outputs
 slightly.
 
-For SAM 1-style clicks and boxes in pixels, enable the interactive head. It
-downloads on first use (17 MB, from
-[MedMLX/sam3-interactive](https://huggingface.co/MedMLX/sam3-interactive)):
+The interactive head downloads on first use (17 MB from
+[MedMLX/sam3-interactive](https://huggingface.co/MedMLX/sam3-interactive)).
+Use `predict_inst` for pixel coordinates and access to all candidates.
 
 ```python
 import numpy as np
+from sam3_mlx import build_sam3_image_model
+from sam3_mlx.model.sam3_image_processor import Sam3Processor
 
 model = build_sam3_image_model(enable_inst_interactivity=True)
 state = Sam3Processor(model).set_image("astronaut.png")
@@ -143,30 +181,34 @@ masks, scores, _ = model.predict_inst(
 )
 ```
 
-`masks` holds three candidate masks `(3, height, width)` and `scores` their
-predicted quality; pass `box=np.array([x0, y0, x1, y1])` or
-`multimask_output=False` for one mask.
+`masks` holds three candidates `(3, height, width)`. For one mask, set
+`multimask_output=False`. A pixel box uses `box=np.array([x0, y0, x1, y1])`.
 
-For video, `build_sam3_predictor()` opens sessions over image folders, image
-lists or video files. Each frame is segmented on its own; with `track=True`, a
-box tracker links the detections across frames so each object keeps its ID:
+For video, `build_sam3_predictor()` opens sessions over image folders, lists
+of Pillow images or video files. `track=True` links detections across frames.
 
 ```python
 from sam3_mlx import build_sam3_predictor
 
 predictor = build_sam3_predictor()
 session = predictor.start_session("frames/", track=True)["session_id"]
-predictor.add_prompt(session, frame_idx=0, text="kidney")
-for frame in predictor.propagate_in_video(session, propagation_direction="forward"):
-    ids = frame["outputs"]["out_obj_ids"]  # an object keeps its ID across frames
-predictor.close_session(session)
+try:
+    predictor.add_prompt(session, frame_idx=0, text="kidney")
+    for frame in predictor.propagate_in_video(session, propagation_direction="forward"):
+        ids = frame["outputs"]["out_obj_ids"]
+finally:
+    predictor.close_session(session)
 ```
 
-Tracked sessions match each frame's detections to the previous frames by box
-overlap and motion (ByteTrack). Masks are not carried between frames: an object
-is shown only on frames where the prompt finds it. It keeps its ID through up to
-30 missed frames. Objects in the first frame get IDs at once; a later one gets an
-ID after it is found on 3 more frames.
+ByteTrack associates boxes by overlap and motion. An object keeps its ID
+through 30 missed frames and appears only where the prompt detects it. The
+first frame gets IDs immediately. Later arrivals need three more detections.
+With the default threshold of 0.5, a score as low as 0.1 can continue
+an active track. Starting or recovering a track requires at least 0.5.
+
+Video sessions cache up to four frame encodings and 1 GiB by default. Set
+`frame_feature_cache_size` and `frame_feature_cache_bytes` on the builder.
+Frames larger than the byte limit run uncached.
 
 ### Weights
 

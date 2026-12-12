@@ -13,6 +13,7 @@ _PROOFS = (
     _PROOFS_DIR / "roi_align_bounds.smt2",
     _PROOFS_DIR / "resize_weights.smt2",
     _PROOFS_DIR / "bounded_cache.smt2",
+    _PROOFS_DIR / "component_union.smt2",
 )
 
 
