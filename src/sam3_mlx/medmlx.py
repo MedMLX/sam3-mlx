@@ -61,6 +61,11 @@ MODEL = {
     # Measured MLX peak, including weights, for one image at 1008 px; flat from
     # a 450x280 CT slice to a 2560x2930 radiograph.
     "peak_memory_gb": 4.4,
+    "example_arguments": {
+        "image_path": "image.png",
+        "prompt": "lesion",
+        "output_dir": "sam3_out",
+    },
 }
 
 MASKS_NAME = "masks.npy"
@@ -270,17 +275,8 @@ def run(
 ) -> RunResult:
     """Segment one image, or one chosen frame of a video/image folder, with SAM 3.
 
-    Exactly one of ``image_path`` (any Pillow-readable 8-bit image) or
-    ``video_path`` (an image file, an image folder, or an OpenCV-decodable video
-    file) must be given. Video files require the ``sam3-mlx[video]`` extra. At
-    least one of ``prompt``, ``box_cxcywh_normalized``, or
-    ``point_xy_normalized`` must be given; the ones that are given are combined
-    in one request, matching ``Sam3Processor``'s single-image API.
-    ``box_cxcywh_normalized`` is ``[center_x, center_y, width, height]`` in
-    image fractions: every value must be in [0, 1] and width and height must be
-    positive. ``point_xy_normalized`` is ``[x, y]`` normalized to [0, 1].
-    ``box_label``/``point_label`` are ``True`` for a positive prompt and
-    ``False`` for a negative one.
+    Supply exactly one of ``image_path`` or ``video_path`` and at least one
+    text, box or point prompt. The model combines the prompts in one request.
 
     For ``video_path``, frame ``frame_index`` is read and segmented exactly like
     an image, with the same prompts and outputs plus frame-local object IDs; there
@@ -288,8 +284,6 @@ def run(
     ``frame_index`` for other frames. Image folders use the files with an image
     extension, skipping dot-files, in numeric (or else name) order.
 
-    ``resolution`` must be a positive multiple of 14 (``sam3_mlx``'s patch
-    size); the default, 1008, is upstream's input size.
     ``weights_path`` is a local folder containing ``model.safetensors``. When
     omitted, the pinned ``mlx-community/sam3-image`` snapshot is downloaded
     through the shared MedMLX cache. Explicit weight paths retain their symlinks.
@@ -313,11 +307,24 @@ def run(
     ``detections`` is a ``detection_set`` in ``pixel`` space.
 
     Args:
+        image_path: Pillow-readable 8-bit image. Omit when using ``video_path``.
+        video_path: Image file, image folder or OpenCV-readable video from which
+            to select a single frame. Video files require ``sam3-mlx[video]``.
+            Omit when using ``image_path``.
         output_dir: Directory for ``masks.npy`` and ``prediction.json``.
         overwrite: Replace existing output files when true (default: False).
+        prompt: Text describing the target.
+        box_cxcywh_normalized: [center_x, center_y, width, height] as fractions
+            of image width and height. Values must be in [0, 1] with positive
+            width and height.
+        box_label: True for a foreground box or False for a background box.
+        point_xy_normalized: One [x, y] pair as fractions of image width and
+            height in [0, 1].
+        point_label: True for a foreground point or False for a background point.
         confidence_threshold: Keep scores strictly above this value in [0, 1]
             (default: 0.5).
-        resolution: Square input size in pixels (default: 1008).
+        resolution: Square input size in pixels, a positive multiple of 14
+            (default: 1008).
         frame_index: Nonnegative frame index for ``video_path`` (default: 0).
         weights_path: Folder containing ``model.safetensors``;
             None downloads the model automatically through MedMLX.

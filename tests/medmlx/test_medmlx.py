@@ -88,7 +88,9 @@ def test_entry_point_declaration_signature_and_lazy_public_api() -> None:
     declared = entry_points(group="medmlx.models", name="sam3")
     assert len(declared) == 1
     assert next(iter(declared)).load() is medmlx.MODEL
-    assert set(medmlx.MODEL) == {"id", "label", "task", "run", "summary", "peak_memory_gb"}
+    assert set(medmlx.MODEL) == {
+        "id", "label", "task", "run", "summary", "peak_memory_gb", "example_arguments",
+    }
     assert medmlx.MODEL["id"] == "sam3"
     assert medmlx.MODEL["task"] == "segmentation"
     assert medmlx.MODEL["run"] == "sam3_mlx.medmlx:run"
