@@ -287,7 +287,8 @@ class Attention(nn.Module):
         qkv = mx.reshape(self.qkv(x), (batch, height * width, 3, self.num_heads, -1))
         # q, k, v with shape (B, nHead, L, C)
         qkv = mx.transpose(qkv, axes=(2, 0, 3, 1, 4))
-        q, k, v = qkv[0], qkv[1], qkv[2]
+        # The rotary kernel can read the projection strides directly.
+        q, k, v = (mx.squeeze(part, axis=0) for part in mx.split(qkv, 3))
 
         q, k = self._apply_rope(q, k, (height, width))
         x = attention(q, k, v, scale=self.head_dim**-0.5)
