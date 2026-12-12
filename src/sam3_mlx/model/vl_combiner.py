@@ -14,7 +14,7 @@ import mlx.core as mx
 from mlx import nn
 
 from sam3_mlx.model.bounded_cache import BoundedLRUCache, weak_method
-from sam3_mlx.model.necks import Sam3DualViTDetNeck
+from sam3_mlx.model.necks import NeckOutput, Sam3DualViTDetNeck
 from sam3_mlx.model.text_encoder_ve import VETextEncoder
 
 _ImageForward = Callable[[mx.array], dict[str, object]]
@@ -81,9 +81,25 @@ class SAM3VLBackbone(nn.Module):
 
         The compiled path traces this function with ``staged`` off.
         """
-        sam3_features, sam3_pos, sam2_features, sam2_pos = self.vision_backbone(
-            samples, scalp=self.scalp, staged=staged
+        return self._image_output(self.vision_backbone(samples, scalp=self.scalp, staged=staged))
+
+    @property
+    def can_replay_trunk(self) -> bool:
+        """Only the eager detector can rebuild its pyramid outside the visual graph."""
+        return (
+            not self._compile_visual
+            and type(self.vision_backbone) is Sam3DualViTDetNeck
+            and self.vision_backbone.sam2_convs is None
         )
+
+    def forward_from_trunk(self, tokens: mx.array) -> dict[str, object]:
+        """Rebuild one video frame's feature pyramid from its cached NHWC grid."""
+        levels = self.vision_backbone.pyramid(tokens, scalp=self.scalp, staged=True)
+        return self._image_output(levels)
+
+    @staticmethod
+    def _image_output(levels: NeckOutput) -> dict[str, object]:
+        sam3_features, sam3_pos, sam2_features, sam2_pos = levels
         sam2_output = None
         if sam2_features is not None and sam2_pos is not None:
             sam2_output = {

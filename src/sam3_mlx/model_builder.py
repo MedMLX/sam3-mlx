@@ -53,7 +53,7 @@ class Sam3PredictorOptions(TypedDict, total=False):
     resolution: int
     confidence_threshold: float
     processor_factory: ProcessorFactory | None
-    frame_feature_cache_size: int
+    frame_feature_cache_size: int | None
     frame_feature_cache_bytes: int
 
 
@@ -256,7 +256,7 @@ def build_sam3_video_predictor(
     confidence_threshold: float = 0.5,
     load_from_HF: bool = True,
     processor_factory: ProcessorFactory | None = None,
-    frame_feature_cache_size: int = 4,
+    frame_feature_cache_size: int | None = None,
     frame_feature_cache_bytes: int = 1 << 30,
     precision: str = "fp32",
 ) -> Sam3VideoPredictor:
@@ -294,7 +294,7 @@ def build_sam3_video_model(
     resolution: int = 1008,
     confidence_threshold: float = 0.5,
     processor_factory: ProcessorFactory | None = None,
-    frame_feature_cache_size: int = 4,
+    frame_feature_cache_size: int | None = None,
     precision: str = "fp32",
     frame_feature_cache_bytes: int = 1 << 30,
 ) -> Sam3VideoInference:
@@ -308,7 +308,9 @@ def build_sam3_video_model(
     size, ``confidence_threshold`` the default score threshold,
     ``processor_factory`` builds each session's image processor (default
     ``Sam3Processor``) and ``frame_feature_cache_size`` bounds the frame encodings
-    kept per session. ``frame_feature_cache_bytes`` limits their retained array
+    kept per session. By default the eager FP32 detector keeps 24 trunk outputs.
+    Other models and custom processors keep four full image encodings.
+    ``frame_feature_cache_bytes`` limits their retained array
     payload to 1 GiB by default.
 
     Raises:

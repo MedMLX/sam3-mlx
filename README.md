@@ -26,9 +26,9 @@ Segment objects in images or video frames with text, boxes or points.
 
 | Model | Weights download | Peak MLX memory | Measured on |
 | :--- | ---: | ---: | :--- |
-| `sam3` | 3.4 GB | 4.4 GB | One image at the default 1008-pixel resolution |
-| `sam3`, interactive runner | 3.4 GB + 17 MB | 2.7 GB | One foreground click on a radiograph at 1008 pixels |
-| `sam3`, tracked video | 3.4 GB | 4.7 GB | A tracked video session |
+| `sam3` | 3.4 GB | 4.4 GB | M5 Max, one image at the default 1008-pixel resolution |
+| `sam3`, interactive runner | 3.4 GB + 17 MB | 2.7 GB | M5 Max, one foreground click on a radiograph at 1008 pixels |
+| `sam3`, tracked video | 3.4 GB | 4.9 GB | M5 Max, two sweeps of a 24-frame CT series at 1008 pixels |
 
 ## Install
 
@@ -206,9 +206,13 @@ first frame gets IDs immediately. Later arrivals need three more detections.
 With the default threshold of 0.5, a score as low as 0.1 can continue
 an active track. Starting or recovering a track requires at least 0.5.
 
-Video sessions cache up to four frame encodings and 1 GiB by default. Set
-`frame_feature_cache_size` and `frame_feature_cache_bytes` on the builder.
-Frames larger than the byte limit run uncached.
+The default FP32 video predictor reuses the vision transformer's output
+when you revisit a frame. Set the cache limits on `build_sam3_predictor`.
+
+| Option | Default per session |
+| :--- | :--- |
+| `frame_feature_cache_size` | 24 frames for the default FP32 detector. Compiled models, interactive models, other precisions and custom processors keep four full encodings |
+| `frame_feature_cache_bytes` | 1 GiB. Larger encodings run uncached |
 
 ### Weights
 

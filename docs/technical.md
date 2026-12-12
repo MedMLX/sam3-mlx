@@ -15,16 +15,14 @@ processes after the model is loaded, from 6 counted rounds alternating the three
 
 The process footprint for one image was within 1% across the three settings; a
 further BF16 prompt added 590 MB more than an FP32 one. In FP32, peak MLX memory
-through `medmlx run`, weights included, is 4.4 GB for one image and 4.7 GB for a
-tracked video session.
+through `medmlx run`, weights included, is 4.4 GB for one image.
 
 At 1008 pixels, the network used the same peak memory for a 450×280 CT
 slice and a 2560×2930 radiograph. Each Boolean mask occupies height × width
 bytes on the original grid. The file runner writes large stacks in query order
 in groups sized for 64 MiB of FP32 values, with at least one mask per group.
 `Sam3Processor.predict` returns the entire stack. To consume one group at a
-time, iterate over each result's `masks` from `predict_filtered`. A tracked
-video session peaked at 4.7 GB over both 24 and 96 frames.
+time, iterate over each result's `masks` from `predict_filtered`.
 
 ### Repeated requests
 
@@ -42,13 +40,32 @@ click on the same image used 2.72 GB of peak MLX memory. The model scores
 all three candidates before resizing the highest-scoring mask. A correction
 reuses its logits at 288 × 288, clipped to [−32, 32].
 
-With tracking enabled, the cache keeps up to four frame encodings within
-1 GiB. On a miss, it favors frames needed soon in the current direction.
-On six consecutive CT slices from the series below (indices 70–75), we
-prompted frame 2 with a box, propagated through frame 5 and then swept
-frames 0–5. The median warm session took 4.82 s, down from 6.67 s across
-six paired rounds (97% time ratio interval 0.690–0.738). Boxes, scores,
-masks and track IDs matched in forward and bidirectional replays.
+### Revisiting video frames
+
+The default FP32 predictor caches the vision transformer's output and
+rebuilds the feature pyramid on each visit. At 1008 pixels, a 72 × 72 × 1024
+grid takes 20.25 MiB, or 486 MiB for 24 frames. The predictor keeps full
+pyramids if the clip length or `frame_feature_cache_size` is four or less.
+On a miss, it favors frames needed next in the current direction. Closing
+the session frees its cache.
+
+On the 24 CT slices described below, we prompted frame 10 with `"liver"`
+and tracked in both directions. For a second sweep, we prompted frame 0
+with `"liver"` and tracked forward. Times are warm medians over six
+alternating rounds in fresh processes, from session open through close
+with weights and RGB frames in memory.
+
+| Cache | One sweep | Two sweeps | Peak MLX memory, two sweeps |
+| :--- | ---: | ---: | ---: |
+| 4 pyramids | 13.429 s | 25.275 s | 4.73 GB |
+| 20 grids | 13.387 s | 17.417 s | 4.82 GB |
+| 24 grids (default) | 13.425 s | 15.421 s | 4.91 GB |
+
+With 24 grids, the second sweep skipped all 20 transformer passes that
+the four-frame cache required. The 97% time ratio interval was 0.607–0.617
+for two sweeps and 0.995–1.006 for one. Frame order, masks, boxes, scores
+and track IDs matched bit for bit in both tests and in a six-slice replay
+with a box followed by point prompts.
 
 ### Mask postprocessing
 
@@ -75,8 +92,8 @@ the prediction record were bit-identical for text, box and point prompts in
 all three precision settings, and so were the 192 output arrays of two tracked
 sessions. The compiled paths are unchanged.
 
-Peak MLX memory, weights included, on the chest X-ray fixture and on the
-24-slice tracked CT session described below:
+Peak MLX memory includes weights. The video measurements used the earlier
+four-frame cache.
 
 | Workload | Before | After |
 | :--- | ---: | ---: |
@@ -154,12 +171,12 @@ resident weights and is the maximum across both sessions in each worker.
 | ---: | :--- | ---: | ---: | ---: |
 | 1 | After encoding | 5.648 GB | 22.207 s | 21.964 s |
 | 2 | After encoding | 5.759 GB | 22.207 s | 21.972 s |
-| 4 (default) | After encoding | 5.982 GB | 22.207 s | 21.967 s |
-| 4 (default) | Before encoding | 5.871 GB | 22.203 s | 21.971 s |
+| 4 | After encoding | 5.982 GB | 22.207 s | 21.967 s |
+| 4 | Before encoding | 5.871 GB | 22.203 s | 21.971 s |
 
 These peaks predate [staged evaluation](#staged-evaluation), which lowers each
 by about 1.1 GB. Early eviction lowered the peak by 111.5 MB (1.86%) in all six
-pairs at the default capacity. The 97% paired wall-time ratio intervals were 0.9994–1.0049
+pairs at four frames. The 97% paired wall-time ratio intervals were 0.9994–1.0049
 for the first session and 0.9999–1.0006 for the warm session.
 
 Each capacity encoded 24 frames on the first sweep. Re-prompting at frame 0

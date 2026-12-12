@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from pathlib import Path
 from typing import cast
 
 import mlx.core as mx
@@ -14,6 +15,7 @@ from sam3_mlx.model.data_misc import FindStage
 from sam3_mlx.model.decoder import TransformerDecoder, TransformerDecoderLayer
 from sam3_mlx.model.encoder import TransformerEncoderFusion, TransformerEncoderLayer
 from sam3_mlx.model.geometry_encoders import Prompt, SequenceGeometryEncoder
+from sam3_mlx.model.io_utils import DEFAULT_LAZY_FRAME_CACHE_SIZE
 from sam3_mlx.model.maskformer_segmentation import (
     PixelDecoder,
     UniversalSegmentationHead,
@@ -23,10 +25,16 @@ from sam3_mlx.model.model_misc import (
     MultiheadAttention,
     TransformerWrapper,
 )
+from sam3_mlx.model.necks import Sam3DualViTDetNeck
 from sam3_mlx.model.position_encoding import PositionEmbeddingSine
 from sam3_mlx.model.sam3_image import Sam3Image
+from sam3_mlx.model.text_encoder_ve import VETextEncoder
+from sam3_mlx.model.tokenizer_ve import SimpleTokenizer
+from sam3_mlx.model.vitdet import ViT
 from sam3_mlx.model.vl_combiner import SAM3VLBackbone
+from sam3_mlx.model_builder import build_sam3_predictor, default_bpe_path
 from sam3_mlx.precision import apply_precision_policy
+from tests._images import chest_frame
 
 
 class _Clearable(nn.Module):
@@ -163,3 +171,87 @@ def test_compiled_predict_raw_preserves_eager_outputs(batch_size: int) -> None:
         if previous_semantic is not None:
             assert not np.array_equal(semantic, previous_semantic)
         previous_semantic = semantic
+
+
+def _tiny_video_backbone() -> SAM3VLBackbone:
+    trunk = ViT(
+        img_size=28, patch_size=14, embed_dim=8, depth=1, num_heads=2,
+        global_att_blocks=(0,), pretrain_img_size=28,
+    )
+    neck = Sam3DualViTDetNeck(
+        trunk, PositionEmbeddingSine(num_pos_feats=8), d_model=8, scale_factors=(2.0, 1.0)
+    )
+    text = VETextEncoder(
+        d_model=8, tokenizer=SimpleTokenizer(default_bpe_path()),
+        width=8, heads=2, layers=1, context_length=6,
+    )
+    return SAM3VLBackbone(neck, text)
+
+
+def test_video_session_uses_replacement_backbone() -> None:
+    """A new session must encode frames with the supplied model's current weights."""
+    model = _tiny_grounding_model()
+    model.backbone = _tiny_video_backbone()
+    model.eval()
+    predictor = build_sam3_predictor(image_model=model, resolution=28, confidence_threshold=0)
+    frame = chest_frame((32, 24))
+
+    def scores(count: int) -> npt.NDArray[np.float32]:
+        session = predictor.start_session([frame] * count)["session_id"]
+        try:
+            return predictor.add_prompt(session, 0, text="lung")["outputs"]["out_probs"]
+        finally:
+            predictor.close_session(session)
+
+    original = scores(5)
+    model.backbone = _tiny_video_backbone()
+    model.eval()
+    expected = scores(1)  # A single frame always goes through the full image processor.
+    assert not np.array_equal(expected, original)
+    np.testing.assert_array_equal(scores(5), expected)
+
+
+@pytest.mark.parametrize(
+    ("size", "spare_bytes", "bf16", "retained"),
+    [
+        (None, 0, False, True),
+        (None, -1, False, False),
+        (DEFAULT_LAZY_FRAME_CACHE_SIZE, 0, False, False),
+        (None, 1 << 20, True, False),
+        (DEFAULT_LAZY_FRAME_CACHE_SIZE + 1, 1 << 20, True, True),
+    ],
+)
+def test_video_replay_after_rgb_eviction(
+    tmp_path: Path, size: int | None, spare_bytes: int, bf16: bool, retained: bool,
+) -> None:
+    """Honor the current precision's default and explicit frame and byte limits."""
+    model = _tiny_grounding_model()
+    model.backbone = _tiny_video_backbone()
+    model.eval()
+    count = DEFAULT_LAZY_FRAME_CACHE_SIZE + 1
+    for index in range(count):
+        chest_frame((32, 24), offset=index * 10).save(tmp_path / f"{index}.png")
+    grid_bytes = 2 * 2 * 8 * 4  # 28 pixels at stride 14, 8 FP32 channels
+    predictor = build_sam3_predictor(
+        image_model=model, resolution=28, confidence_threshold=0,
+        frame_feature_cache_size=size,
+        frame_feature_cache_bytes=count * grid_bytes + spare_bytes,
+    )
+    if bf16:
+        apply_precision_policy(model, "bf16")
+    session = predictor.start_session(tmp_path)["session_id"]
+    try:
+        expected = predictor.add_prompt(session, 0, text="lung")["outputs"]
+        assert len(expected["out_probs"]) > 0
+        list(predictor.propagate_in_video(session, "forward"))
+        # The host cache has evicted frame zero. Only its model features can serve it.
+        (tmp_path / "0.png").unlink()
+        if not retained:
+            with pytest.raises(FileNotFoundError):
+                predictor.add_prompt(session, 0, text="lung")
+        else:
+            replay = predictor.add_prompt(session, 0, text="lung")["outputs"]
+            for key in ("out_probs", "out_boxes_xywh", "out_binary_masks", "out_obj_ids"):
+                np.testing.assert_array_equal(replay[key], expected[key])
+    finally:
+        predictor.close_session(session)

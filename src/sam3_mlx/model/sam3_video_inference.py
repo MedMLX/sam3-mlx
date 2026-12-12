@@ -28,14 +28,21 @@ from sam3_mlx.model.io_utils import VideoFrameSource, load_video_frames
 from sam3_mlx.model.prompt_state import (
     ProcessorState, fresh_prompt_state, prompt_values, validate_threshold,
 )
-from sam3_mlx.model.sam3_image_processor import ProcessorModel, Sam3Processor
+from sam3_mlx.model.sam3_image import Sam3Image
+from sam3_mlx.model.sam3_image_processor import ProcessorModel, Sam3Processor, transform
+from sam3_mlx.model.vl_combiner import SAM3VLBackbone
+from sam3_mlx.precision import cast_visual_input, model_precision
 from sam3_mlx.tracking import LOW_SCORE_THRESH, VideoTracker
 
 type PromptCoordinates = NDArray[np.float32]
 type PromptLabels = NDArray[np.bool_]
+type _FrameEncoding = ProcessorState | mx.array
+
+_FULL_FRAME_LIMIT = 4
+_TRUNK_FRAME_LIMIT = 24
 
 
-def _encoding_bytes(state: ProcessorState) -> int:
+def _encoding_bytes(state: _FrameEncoding) -> int:
     """Count array payloads once within a frame, including nested feature pyramids.
 
     The last pyramid level also appears as vision_features. Count shared
@@ -61,14 +68,17 @@ def _encoding_bytes(state: ProcessorState) -> int:
 class _FrameCache:
     """Keep the nearest upcoming encodings in a serialized video session."""
 
-    def __init__(self, count: int, budget: int) -> None:
-        self._entries: OrderedDict[int, tuple[ProcessorState, int]] = OrderedDict()
+    def __init__(
+        self, count: int, budget: int, *, replay_backbone: SAM3VLBackbone | None,
+    ) -> None:
+        self.replay_backbone = replay_backbone
+        self._entries: OrderedDict[int, tuple[_FrameEncoding, int]] = OrderedDict()
         self._count = count
         self._budget = budget
         self._used = 0
         self._frame_bytes = 0
 
-    def get(self, index: int) -> ProcessorState | None:
+    def get(self, index: int) -> _FrameEncoding | None:
         if index not in self._entries:
             return None
         self._entries.move_to_end(index)
@@ -89,7 +99,7 @@ class _FrameCache:
                 )
             self._used -= self._entries.pop(victim)[1]
 
-    def store(self, index: int, state: ProcessorState, upcoming: range) -> None:
+    def store(self, index: int, state: _FrameEncoding, upcoming: range) -> None:
         """Check the actual payload, leaving an oversized encoding transient."""
         size = _encoding_bytes(state)
         if size > self._budget:
@@ -101,6 +111,7 @@ class _FrameCache:
 
     def clear(self) -> None:
         self._entries.clear()
+        self.replay_backbone = None
         self._frame_bytes = self._used = 0
 
 
@@ -226,7 +237,9 @@ class Sam3VideoInference:
         processor_factory: Builds a session's image processor from ``(image_model,
             resolution=..., confidence_threshold=...)``; defaults to
             ``Sam3Processor``.
-        frame_feature_cache_size: Number of frame encodings kept per session.
+        frame_feature_cache_size: Maximum frame encodings kept per session.
+            By default the eager FP32 detector stores 24 trunk outputs. Other
+            models and custom processors store four full image encodings.
         frame_feature_cache_bytes: Maximum retained array payload per session.
             Encodings larger than this budget run without entering the cache.
 
@@ -240,7 +253,7 @@ class Sam3VideoInference:
         resolution: int = 1008,
         confidence_threshold: float = 0.5,
         processor_factory: ProcessorFactory | None = None,
-        frame_feature_cache_size: int = 4,
+        frame_feature_cache_size: int | None = None,
         frame_feature_cache_bytes: int = 1 << 30,
     ) -> None:
         """Configure independent-frame inference and its bounded feature cache."""
@@ -250,12 +263,39 @@ class Sam3VideoInference:
         self.processor_factory: ProcessorFactory = (
             _default_processor if processor_factory is None else processor_factory
         )
-        self.frame_feature_cache_size = _validate_frame_feature_cache_size(
-            frame_feature_cache_size
-        )
+        self.frame_feature_cache_size = frame_feature_cache_size
         if type(frame_feature_cache_bytes) is not int or frame_feature_cache_bytes < 1:
             raise ValueError("frame_feature_cache_bytes must be a positive integer.")
         self.frame_feature_cache_bytes = frame_feature_cache_bytes
+
+    def _frame_cache_policy(self) -> tuple[int, SAM3VLBackbone | None]:
+        """A supplied model can change backbone or precision between sessions."""
+        image_model = self.image_model
+        backbone = (
+            image_model.backbone
+            if self.processor_factory is _default_processor
+            and type(image_model) is Sam3Image
+            and type(image_model.backbone) is SAM3VLBackbone
+            and image_model.inst_interactive_predictor is None
+            and image_model.backbone.can_replay_trunk
+            and model_precision(image_model) == "fp32"
+            else None
+        )
+        limit = self._frame_feature_cache_size
+        if limit is None:
+            limit = _TRUNK_FRAME_LIMIT if backbone is not None else _FULL_FRAME_LIMIT
+        return limit, backbone
+
+    @property
+    def frame_feature_cache_size(self) -> int:
+        """Maximum number of encodings for a new session with the current model."""
+        return self._frame_cache_policy()[0]
+
+    @frame_feature_cache_size.setter
+    def frame_feature_cache_size(self, value: int | None) -> None:
+        self._frame_feature_cache_size = (
+            None if value is None else _validate_frame_feature_cache_size(value)
+        )
 
     def init_state(
         self,
@@ -275,7 +315,11 @@ class Sam3VideoInference:
             resolution=self.resolution,
             confidence_threshold=self.confidence_threshold,
         )
+        limit, backbone = self._frame_cache_policy()
         frames = load_video_frames(resource_path)
+        # With four or fewer frames, reuse every visual layer on repeated prompts.
+        if min(len(frames), limit) <= _FULL_FRAME_LIMIT:
+            backbone = None
         return {
             "frames": frames,
             "num_frames": len(frames),
@@ -283,7 +327,7 @@ class Sam3VideoInference:
             "orig_width": frames.orig_width,
             "processor": processor,
             "frame_feature_cache": _FrameCache(
-                self.frame_feature_cache_size, self.frame_feature_cache_bytes,
+                limit, self.frame_feature_cache_bytes, replay_backbone=backbone,
             ),
             "text_prompt": None,
             "box_prompt": None,
@@ -533,21 +577,40 @@ class Sam3VideoInference:
     def _frame_image_state(
         self, inference_state: VideoInferenceState, frame_idx: int, upcoming: range,
     ) -> ProcessorState:
-        """Return a copy of the frame's cached image state, encoding the frame on a miss.
+        """Build fresh prompt state, storing only successfully evaluated encodings.
 
-        The top-level dictionary and its ``backbone_out`` mapping are copied, so
-        prompts never change the cached encoding; nested values are shared. A failed
-        encoding does not insert a cache entry. The cache reserves room before
-        encoding to avoid holding an extra pyramid during the backbone pass.
+        At 1008 pixels a trunk grid is 20.25 MiB. Keeping that grid and
+        rebuilding the pyramid on a revisit avoids retaining 106 MiB of
+        distinct pyramid features per FP32 frame.
         """
         cache = inference_state["frame_feature_cache"]
         encoded = cache.get(frame_idx)
+        missed = encoded is None
+        backbone = cache.replay_backbone
         if encoded is None:
             frame = inference_state["frames"][frame_idx]
             cache.reserve(upcoming)
-            encoded = inference_state["processor"].set_image(frame)
+            processor = inference_state["processor"]
+            if backbone is None:
+                encoded = processor.set_image(frame)
+            else:
+                assert isinstance(processor, Sam3Processor)
+                batch = transform(frame, processor.resolution)[None]
+                encoded = backbone.vision_backbone.trunk(
+                    cast_visual_input(batch, model_precision(processor.model)), staged=True
+                )
+        if isinstance(encoded, mx.array):
+            assert backbone is not None
+            state: ProcessorState = {
+                "original_height": inference_state["orig_height"],
+                "original_width": inference_state["orig_width"],
+                "backbone_out": backbone.forward_from_trunk(encoded),
+            }
+        else:
+            state = fresh_prompt_state(encoded)
+        if missed:
             cache.store(frame_idx, encoded, upcoming)
-        return fresh_prompt_state(encoded)
+        return state
 
     @staticmethod
     def _frame_index(

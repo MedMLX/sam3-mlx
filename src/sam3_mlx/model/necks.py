@@ -203,7 +203,10 @@ class Sam3DualViTDetNeck(nn.Module):
         before the next is built, which lowers peak memory without changing the
         operations; leave it off inside ``mx.compile``.
         """
-        x = self.trunk(x, staged=staged)
+        return self.pyramid(self.trunk(x, staged=staged), scalp=scalp, staged=staged)
+
+    def pyramid(self, x: mx.array, *, scalp: int, staged: bool) -> NeckOutput:
+        """Build the requested levels from the trunk's NHWC token grid."""
         keep = len(self.convs) - scalp
         sam3_out, sam3_pos = self._apply_heads(x, self.convs[:keep], staged)
         if self.sam2_convs is None:
