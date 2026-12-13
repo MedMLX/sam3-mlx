@@ -14,6 +14,10 @@ import math
 
 import mlx.core as mx
 from mlx import nn
+from medmlx_core.attention_windows import (
+    window_partition as window_partition,
+    window_unpartition as window_unpartition,
+)
 
 from sam3_mlx.resolutions import window_layout_is_exact
 from sam3_mlx.precision_layers import attention, gelu_tanh
@@ -108,65 +112,6 @@ def apply_rotary_enc(
     xq_out = mx.flatten(real(xq_ * freqs_cis), start_axis=3)
     xk_out = mx.flatten(real(xk_ * freqs_cis), start_axis=3)
     return xq_out.astype(xq.dtype), xk_out.astype(xk.dtype)
-
-
-def window_partition(x: mx.array, window_size: int) -> tuple[mx.array, tuple[int, int]]:
-    """Split ``x`` ``(B, H, W, C)`` into non-overlapping square windows.
-
-    The bottom/right edges are zero-padded up to a multiple of ``window_size``.
-    Returns the windows ``(B * num_windows, window_size, window_size, C)`` and the
-    padded size ``(Hp, Wp)``.
-    """
-    batch, height, width, channels = x.shape
-
-    pad_h = (window_size - height % window_size) % window_size
-    pad_w = (window_size - width % window_size) % window_size
-    if pad_h > 0 or pad_w > 0:
-        x = mx.pad(x, [(0, 0), (0, pad_h), (0, pad_w), (0, 0)])
-    hp, wp = height + pad_h, width + pad_w
-
-    x = mx.reshape(
-        x,
-        (
-            batch,
-            hp // window_size,
-            window_size,
-            wp // window_size,
-            window_size,
-            channels,
-        ),
-    )
-    windows = mx.reshape(
-        mx.transpose(x, axes=(0, 1, 3, 2, 4, 5)),
-        (-1, window_size, window_size, channels),
-    )
-    return windows, (hp, wp)
-
-
-def window_unpartition(
-    windows: mx.array,
-    window_size: int,
-    pad_hw: tuple[int, int],
-    hw: tuple[int, int],
-) -> mx.array:
-    """Invert ``window_partition``: ``(B * nW, ws, ws, C)`` to ``(B, H, W, C)``.
-
-    ``pad_hw`` is the padded size returned by the partition and ``hw`` the
-    original ``(H, W)`` to crop back to.
-    """
-    hp, wp = pad_hw
-    height, width = hw
-    batch = windows.shape[0] // (hp * wp // window_size // window_size)
-    x = mx.reshape(
-        windows,
-        (batch, hp // window_size, wp // window_size, window_size, window_size, -1),
-    )
-    x = mx.reshape(mx.transpose(x, axes=(0, 1, 3, 2, 4, 5)), (batch, hp, wp, -1))
-
-    if hp > height or wp > width:
-        x = x[:, :height, :width, :]
-
-    return x
 
 
 def get_abs_pos(

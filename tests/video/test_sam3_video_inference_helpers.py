@@ -296,3 +296,15 @@ def test_propagation_requires_a_prompt() -> None:
     model, state, _ = _video_model(num_frames=2)
     with pytest.raises(RuntimeError, match="No prompt"):
         next(model.propagate_in_video(state, start_frame_idx=0))
+
+
+def test_image_folder_frames_without_integer_stems_sort_in_natural_order() -> None:
+    from pathlib import Path
+
+    from sam3_mlx.model.io_utils import sort_frame_paths
+
+    paths = [Path(f"slice_{n}.png") for n in (10, 2, 1, 12)]
+
+    assert [path.name for path in sort_frame_paths(paths)] == [
+        "slice_1.png", "slice_2.png", "slice_10.png", "slice_12.png",
+    ]

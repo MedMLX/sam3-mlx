@@ -49,3 +49,18 @@ def test_interpolate_exact_size_for_non_representable_scale_ratios(
     values = np.random.default_rng(in_size).standard_normal((1, 2, in_size, in_size))
     out = interpolate(mx.array(values.astype(np.float32)), size=(out_size, out_size))
     assert out.shape == (1, 2, out_size, out_size)
+
+
+def test_interpolate_exact_size_and_edges_where_nn_upsample_truncates() -> None:
+    torch = importlib.import_module("torch")
+    input_np = np.random.default_rng(0).standard_normal((1, 1, 252, 252)).astype(np.float32)
+
+    expected = torch.nn.functional.interpolate(
+        torch.from_numpy(input_np), size=(4037, 4037), mode="bilinear", align_corners=False
+    ).numpy()
+    observed = to_numpy(interpolate(mx.array(input_np), size=(4037, 4037)))
+
+    assert observed.shape == (1, 1, 4037, 4037)
+    np.testing.assert_allclose(observed[..., -1, :], expected[..., -1, :], rtol=0.0, atol=2e-4)
+    np.testing.assert_allclose(observed[..., :, -1], expected[..., :, -1], rtol=0.0, atol=2e-4)
+    np.testing.assert_allclose(observed, expected, rtol=0.0, atol=2e-4)

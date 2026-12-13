@@ -6,13 +6,14 @@ from tests._images import chest_frame
 
 import warnings
 from collections.abc import Callable
+from pathlib import Path
 
 import mlx.core as mx
 import numpy as np
 import pytest
 from medmlx_core.runtime import require_mlx_runtime
 from numpy.typing import NDArray
-from PIL import Image
+from PIL import Image, UnidentifiedImageError
 
 from sam3_mlx.model.sam3_video_inference import Sam3VideoInference, VideoOutputs
 from sam3_mlx.model.sam3_video_predictor import Sam3VideoPredictor
@@ -200,6 +201,24 @@ def test_both_directions_share_ids_through_the_predictor() -> None:
     assert all(frame == labels[0] for frame in labels)
     assert sorted(labels[0].values()) == [0, 1]
     predictor.close_session(session_id, run_gc_collect=False)
+
+
+def test_failed_reprompt_preserves_prompt_frame_and_track_ids(tmp_path: Path) -> None:
+    for index, image in enumerate(_frames(2)):
+        image.save(tmp_path / f"{index}.png")
+    (tmp_path / "2.png").write_bytes(b"unreadable frame")
+    model, _ = _model(_crossing)
+    state = model.init_state(tmp_path, track=True)
+    model.add_prompt(state, frame_idx=0, text_str="original")
+    first, = model.propagate_in_video(state, max_frame_num_to_track=0)
+
+    with pytest.raises(UnidentifiedImageError):
+        model.add_prompt(state, frame_idx=2, text_str="replacement")
+
+    following, = model.propagate_in_video(state, start_frame_idx=1, max_frame_num_to_track=0)
+    assert _labeled(_crossing, *following) == _labeled(_crossing, *first)
+    restarted, = model.propagate_in_video(state, max_frame_num_to_track=0)
+    assert restarted[0] == 0
 
 
 def test_chunks_continue_while_new_prompts_and_jumps_restart_tracking() -> None:

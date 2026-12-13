@@ -24,6 +24,7 @@ from medmlx_core.errors import (
     ModelExecutionError,
 )
 from medmlx_core.outputs import validate_outputs
+from medmlx_core.testing import MaskFixture, assert_provider_outputs
 from medmlx_core.timing import collect_stages
 from PIL import Image
 
@@ -578,6 +579,9 @@ def test_seeded_small_model_runs_a_real_image_forward_pass(
         confidence_threshold=0.0,
         resolution=336,
     )
+    assert_provider_outputs(result, roles={"mask", "detections"}, masks={
+        "mask": MaskFixture(Path(image_path), {}, None),
+    })
     masks = np.load(result["outputs"]["mask"], allow_pickle=False)
     assert masks.dtype == np.bool_ and masks.shape[1:] == (40, 30)
     assert masks.shape[0] > 0
