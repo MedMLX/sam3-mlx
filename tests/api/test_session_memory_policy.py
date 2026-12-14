@@ -8,19 +8,23 @@ import mlx.core as mx
 import pytest
 from medmlx_core.runtime import require_mlx_runtime
 
+import sam3_mlx.model.sam3_video_inference as sam3_video_inference
 import sam3_mlx.model.sam3_video_predictor as predictor_module
 from sam3_mlx.mlx_runtime import evaluate_boundary
 from sam3_mlx.model.io_utils import VideoFrames
 from sam3_mlx.model.sam3_video_inference import Sam3VideoInference
 from sam3_mlx.model.sam3_video_predictor import Sam3VideoPredictor
-from tests.api._stubs import FRAME_SIZE, FakeImageProcessor
+from tests.api._stubs import FRAME_SIZE, FakeImageProcessor, StubImageModel
+
+
+@pytest.fixture(autouse=True)
+def _patch_processor(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sam3_video_inference, "Sam3Processor", FakeImageProcessor)
 
 
 def _predictor() -> Sam3VideoPredictor:
     """Create two radiograph sessions so closing one leaves a live peer."""
-    predictor = Sam3VideoPredictor(
-        Sam3VideoInference(image_model=object(), processor_factory=FakeImageProcessor)
-    )
+    predictor = Sam3VideoPredictor(Sam3VideoInference(image_model=StubImageModel()))
     for session_id in ("closed", "retained"):
         predictor.start_session([chest_frame(FRAME_SIZE)], session_id=session_id)
     return predictor

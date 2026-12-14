@@ -346,9 +346,6 @@ def resize_uint8_bilinear_like_torchvision(
     return to_numpy(resized, dtype=np.uint8)
 
 
-_resize_uint8_bilinear_like_torchvision = resize_uint8_bilinear_like_torchvision
-
-
 def _preprocess_rgb(image: Image.Image, resolution: int) -> mx.array:
     """Resize and normalize an 8-bit RGB PIL image to ``(3, resolution, resolution)``."""
     img_mx = _resize_uint8_bilinear_mx(

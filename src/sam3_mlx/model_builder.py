@@ -20,7 +20,8 @@ from sam3_mlx.mlx_runtime import evaluate_boundary
 from sam3_mlx.model.interactive_image import InteractiveImage
 from sam3_mlx.model.sam1_task_predictor import SAM3InteractiveImagePredictor
 from sam3_mlx.model.sam3_image import Sam3Image
-from sam3_mlx.model.sam3_video_inference import ProcessorFactory, Sam3VideoInference
+from sam3_mlx.model.sam3_image_processor import ProcessorModel
+from sam3_mlx.model.sam3_video_inference import Sam3VideoInference
 from sam3_mlx.model_components import (
     create_dot_product_scoring, create_geometry_encoder, create_sam3_model,
     create_sam3_transformer, create_segmentation_head, create_text_encoder,
@@ -48,11 +49,10 @@ class Sam3PredictorOptions(TypedDict, total=False):
     """Keyword options that ``build_sam3_predictor`` forwards to ``build_sam3_video_predictor``."""
 
     strict_state_dict_loading: bool
-    image_model: object | None
+    image_model: ProcessorModel | None
     precision: str
     resolution: int
     confidence_threshold: float
-    processor_factory: ProcessorFactory | None
     frame_feature_cache_size: int | None
     frame_feature_cache_bytes: int
 
@@ -251,11 +251,10 @@ def build_sam3_video_predictor(
     bpe_path: PathLikeStr | None = None,
     strict_state_dict_loading: bool = True,
     *,
-    image_model: object | None = None,
+    image_model: ProcessorModel | None = None,
     resolution: int = 1008,
     confidence_threshold: float = 0.5,
     load_from_HF: bool = True,
-    processor_factory: ProcessorFactory | None = None,
     frame_feature_cache_size: int | None = None,
     frame_feature_cache_bytes: int = 1 << 30,
     precision: str = "fp32",
@@ -277,7 +276,6 @@ def build_sam3_video_predictor(
             image_model=image_model,
             resolution=resolution,
             confidence_threshold=confidence_threshold,
-            processor_factory=processor_factory,
             frame_feature_cache_size=frame_feature_cache_size,
             frame_feature_cache_bytes=frame_feature_cache_bytes,
             precision=precision,
@@ -290,10 +288,9 @@ def build_sam3_video_model(
     load_from_HF: bool = True,
     bpe_path: PathLikeStr | None = None,
     strict_state_dict_loading: bool = True,
-    image_model: object | None = None,
+    image_model: ProcessorModel | None = None,
     resolution: int = 1008,
     confidence_threshold: float = 0.5,
-    processor_factory: ProcessorFactory | None = None,
     frame_feature_cache_size: int | None = None,
     precision: str = "fp32",
     frame_feature_cache_bytes: int = 1 << 30,
@@ -306,10 +303,9 @@ def build_sam3_video_model(
     ``image_model`` is used as given, and ``precision`` (passed to
     ``build_sam3_image_model``) applies only when the image model is built here. ``resolution`` is the square model input
     size, ``confidence_threshold`` the default score threshold,
-    ``processor_factory`` builds each session's image processor (default
-    ``Sam3Processor``) and ``frame_feature_cache_size`` bounds the frame encodings
+    and ``frame_feature_cache_size`` bounds the frame encodings
     kept per session. By default the eager FP32 detector keeps 24 trunk outputs.
-    Other models and custom processors keep four full image encodings.
+    Other models keep four full image encodings.
     ``frame_feature_cache_bytes`` limits their retained array
     payload to 1 GiB by default.
 
@@ -331,7 +327,6 @@ def build_sam3_video_model(
         image_model,
         resolution=resolution,
         confidence_threshold=confidence_threshold,
-        processor_factory=processor_factory,
         frame_feature_cache_size=frame_feature_cache_size,
         frame_feature_cache_bytes=frame_feature_cache_bytes,
     )

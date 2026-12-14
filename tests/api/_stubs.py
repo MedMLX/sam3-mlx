@@ -1,12 +1,47 @@
-"""Fake image processor with the ``Sam3Processor`` factory surface.
+"""Fake image processor and model stand-ins with the ``Sam3Processor`` surface.
 
 ``set_image`` returns one synthetic object (mask, box and score) for a 640 x 480
 frame; the prompt methods record the prompt in a copy of the state.
 """
 
+from collections.abc import Mapping
+
+import mlx.core as mx
 import numpy as np
 
+from sam3_mlx.model.data_misc import FindStage
+from sam3_mlx.model.geometry_encoders import Prompt
+from sam3_mlx.model.prompt_state import PointInput, PointLabels
+from sam3_mlx.model.sam3_image import RawPrediction
+
 FRAME_SIZE = (640, 480)
+
+
+class _StubBackbone:
+    def forward_image(self, samples: mx.array, /) -> Mapping[str, object]:
+        del samples
+        raise AssertionError("stub backbone should not be called")
+
+    def forward_text(self, captions: list[str], /) -> Mapping[str, mx.array]:
+        del captions
+        raise AssertionError("stub backbone should not be called")
+
+
+class StubImageModel:
+    """Inert ``ProcessorModel`` stand-in for tests that patch ``Sam3Processor``."""
+
+    def __init__(self) -> None:
+        self.backbone = _StubBackbone()
+        self.inst_interactive_predictor: object | None = None
+
+    def predict_raw(
+        self,
+        backbone_out: Mapping[str, object],
+        find_input: FindStage,
+        geometric_prompt: Prompt,
+    ) -> RawPrediction:
+        del backbone_out, find_input, geometric_prompt
+        raise AssertionError("stub model should not be called")
 
 
 class FakeImageProcessor:
@@ -53,8 +88,8 @@ class FakeImageProcessor:
 
     def add_point_prompt(
         self,
-        point: list[float],
-        label: bool,
+        point: PointInput,
+        label: PointLabels,
         state: dict[str, object],
         *,
         run_grounding: bool = True,

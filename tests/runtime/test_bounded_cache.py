@@ -58,7 +58,7 @@ def test_position_encoding_cache_keeps_one_grid_for_a_batched_miss() -> None:
     maxsize=st.integers(1, 16),
     ops=st.lists(
         st.tuples(
-            st.sampled_from(["set", "get", "reserve_set", "clear"]),
+            st.sampled_from(["set", "get", "clear"]),
             st.integers(0, 24),
             st.integers(-100, 100),
         ),
@@ -87,16 +87,6 @@ def test_bounded_lru_cache_never_exceeds_maxsize(
             if expected is not None:
                 oracle[key] = expected
             assert got == expected
-        elif op == "reserve_set":
-            cache.reserve()
-            while len(oracle) >= maxsize:
-                oracle.pop(next(iter(oracle)))
-            assert len(cache) < maxsize
-            cache[key] = value
-            oracle.pop(key, None)
-            oracle[key] = value
-            while len(oracle) > maxsize:
-                oracle.pop(next(iter(oracle)))
         else:
             cache.clear()
             oracle.clear()

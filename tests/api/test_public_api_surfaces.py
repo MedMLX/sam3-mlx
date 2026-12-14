@@ -7,19 +7,22 @@ import pytest
 from PIL import Image
 
 import sam3_mlx
-from tests.api._stubs import FRAME_SIZE, FakeImageProcessor
+import sam3_mlx.model.sam3_video_inference as sam3_video_inference
+from tests.api._stubs import FRAME_SIZE, FakeImageProcessor, StubImageModel
 
 
 def _frames(count: int) -> list[Image.Image]:
     return [chest_frame(FRAME_SIZE, marker=index) for index in range(count)]
 
 
-def test_video_predictor_session_api_uses_official_output_schema() -> None:
+def test_video_predictor_session_api_uses_official_output_schema(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Exercise selected-frame session wiring and outputs with a fake processor."""
+    monkeypatch.setattr(sam3_video_inference, "Sam3Processor", FakeImageProcessor)
     predictor = sam3_mlx.build_sam3_predictor(
-        image_model=object(),
-        resolution=16,
-        processor_factory=FakeImageProcessor,
+        image_model=StubImageModel(),
+        resolution=14,
     )
 
     session_id = predictor.start_session(_frames(2))["session_id"]
@@ -45,7 +48,9 @@ def test_video_predictor_session_api_uses_official_output_schema() -> None:
     assert predictor.close_session(session_id)["is_success"] is True
 
 
-def test_selected_frame_uses_bounded_lru_for_backbone_features() -> None:
+def test_selected_frame_uses_bounded_lru_for_backbone_features(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """A two-frame cache reuses frame 1 and evicts the least recently used frames."""
     set_image_calls: list[object] = []
 
@@ -54,10 +59,10 @@ def test_selected_frame_uses_bounded_lru_for_backbone_features() -> None:
             set_image_calls.append(image)
             return super().set_image(image)
 
+    monkeypatch.setattr(sam3_video_inference, "Sam3Processor", _CountingImageProcessor)
     predictor = sam3_mlx.build_sam3_predictor(
-        image_model=object(),
-        resolution=16,
-        processor_factory=_CountingImageProcessor,
+        image_model=StubImageModel(),
+        resolution=14,
         frame_feature_cache_size=2,
     )
     session_id = predictor.start_session(_frames(3))["session_id"]
@@ -76,7 +81,9 @@ def test_selected_frame_uses_bounded_lru_for_backbone_features() -> None:
 
 
 @pytest.mark.parametrize("reverse", [False, True])
-def test_revisiting_a_range_keeps_the_nearest_upcoming_encodings(reverse: bool) -> None:
+def test_revisiting_a_range_keeps_the_nearest_upcoming_encodings(
+    monkeypatch: pytest.MonkeyPatch, reverse: bool
+) -> None:
     """A jump across two misses must not evict the entire overlapping range."""
     encoded: list[int] = []
 
@@ -88,8 +95,9 @@ def test_revisiting_a_range_keeps_the_nearest_upcoming_encodings(reverse: bool) 
             encoded.append(int(pixel[0]))
             return super().set_image(image)
 
+    monkeypatch.setattr(sam3_video_inference, "Sam3Processor", CountingProcessor)
     predictor = sam3_mlx.build_sam3_predictor(
-        image_model=object(), processor_factory=CountingProcessor, frame_feature_cache_size=4,
+        image_model=StubImageModel(), frame_feature_cache_size=4,
     )
     session = predictor.start_session(_frames(7))["session_id"]
     seed = 3 if reverse else 2
@@ -107,7 +115,7 @@ def test_revisiting_a_range_keeps_the_nearest_upcoming_encodings(reverse: bool) 
 
 @pytest.mark.parametrize(("slots", "expected"), [(0, 4), (1, 3), (2, 2)])
 def test_video_cache_honors_array_bytes_and_shared_pyramid_levels(
-    slots: int, expected: int,
+    monkeypatch: pytest.MonkeyPatch, slots: int, expected: int,
 ) -> None:
     """An oversized frame still predicts, and aliased feature arrays count only once."""
     calls: list[object] = []
@@ -121,8 +129,9 @@ def test_video_cache_honors_array_bytes_and_shared_pyramid_levels(
             return state
 
     frame_bytes = FRAME_SIZE[0] * FRAME_SIZE[1] + (4 + 1 + 128) * 4
+    monkeypatch.setattr(sam3_video_inference, "Sam3Processor", PyramidProcessor)
     predictor = sam3_mlx.build_sam3_predictor(
-        image_model=object(), processor_factory=PyramidProcessor,
+        image_model=StubImageModel(),
         frame_feature_cache_bytes=max(1, slots * frame_bytes),
     )
     session = predictor.start_session(_frames(2))["session_id"]

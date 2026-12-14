@@ -16,7 +16,7 @@ import os
 from collections import OrderedDict
 from collections.abc import Generator, Mapping, Sequence
 from numbers import Integral
-from typing import Protocol, TypedDict, cast
+from typing import TypedDict, cast
 
 import mlx.core as mx
 import numpy as np
@@ -128,55 +128,6 @@ class VideoOutputs(TypedDict):
     out_binary_masks: NDArray[np.bool_]
 
 
-class _ImageProcessor(Protocol):
-    """The ``Sam3Processor`` methods a session uses; ``predict`` reads ``confidence_threshold``."""
-
-    @property
-    def confidence_threshold(self) -> float:
-        """Score cutoff used by the next prediction."""
-        ...
-
-    @confidence_threshold.setter
-    def confidence_threshold(self, value: float) -> None:
-        ...
-
-    def set_image(self, image: Image.Image) -> ProcessorState:
-        """Encode one video frame as image-processor state."""
-        ...
-
-    def set_text_prompt(
-        self, prompt: str, state: ProcessorState, *, run_grounding: bool = True,
-    ) -> ProcessorState:
-        """Attach a text prompt, optionally running grounding."""
-        ...
-
-    def add_geometric_prompt(
-        self, box: list[float], label: bool, state: ProcessorState, *, run_grounding: bool = True,
-    ) -> ProcessorState:
-        """Append a labeled normalized ``cxcywh`` box prompt, optionally running grounding."""
-        ...
-
-    def add_point_prompt(
-        self, point: list[float], label: bool, state: ProcessorState, *, run_grounding: bool = True,
-    ) -> ProcessorState:
-        """Append a labeled normalized ``xy`` point prompt, optionally running grounding."""
-        ...
-
-    def predict(self, state: ProcessorState) -> ProcessorState:
-        """Run grounding and write ``masks``, pixel ``xyxy`` ``boxes`` and ``scores`` into the state."""
-        ...
-
-
-class ProcessorFactory(Protocol):
-    """Build a session's image processor from a model and its inference settings."""
-
-    def __call__(
-        self, image_model: object, *, resolution: int, confidence_threshold: float,
-    ) -> _ImageProcessor:
-        """Construct an image processor for the selected resolution and threshold."""
-        ...
-
-
 class VideoInferenceState(TypedDict):
     """One session: its frames, processor, cached frame encodings and current prompt.
 
@@ -190,7 +141,7 @@ class VideoInferenceState(TypedDict):
     num_frames: int
     orig_height: int
     orig_width: int
-    processor: _ImageProcessor
+    processor: Sam3Processor
     frame_feature_cache: _FrameCache
     text_prompt: str | None
     box_prompt: PromptCoordinates | None
@@ -215,31 +166,16 @@ def _integer(value: object, name: str) -> int:
     return int(value)
 
 
-def _default_processor(
-    image_model: object, *, resolution: int, confidence_threshold: float,
-) -> _ImageProcessor:
-    """Build a ``Sam3Processor`` for a SAM 3 image model."""
-    return Sam3Processor(
-        cast(ProcessorModel, image_model),
-        resolution=resolution,
-        confidence_threshold=confidence_threshold,
-    )
-
-
 class Sam3VideoInference:
     """Run the image model independently on each requested frame.
 
     Args:
-        image_model: ``Sam3Image`` run on each frame (any object the
-            ``processor_factory`` accepts).
+        image_model: ``Sam3Image`` run on each frame.
         resolution: Square model input size in pixels.
         confidence_threshold: Default score threshold for returned detections.
-        processor_factory: Builds a session's image processor from ``(image_model,
-            resolution=..., confidence_threshold=...)``; defaults to
-            ``Sam3Processor``.
         frame_feature_cache_size: Maximum frame encodings kept per session.
             By default the eager FP32 detector stores 24 trunk outputs. Other
-            models and custom processors store four full image encodings.
+            models store four full image encodings.
         frame_feature_cache_bytes: Maximum retained array payload per session.
             Encodings larger than this budget run without entering the cache.
 
@@ -249,10 +185,9 @@ class Sam3VideoInference:
 
     def __init__(
         self,
-        image_model: object,
+        image_model: ProcessorModel,
         resolution: int = 1008,
         confidence_threshold: float = 0.5,
-        processor_factory: ProcessorFactory | None = None,
         frame_feature_cache_size: int | None = None,
         frame_feature_cache_bytes: int = 1 << 30,
     ) -> None:
@@ -260,9 +195,6 @@ class Sam3VideoInference:
         self.image_model = image_model
         self.resolution = resolution
         self.confidence_threshold = validate_threshold(confidence_threshold)
-        self.processor_factory: ProcessorFactory = (
-            _default_processor if processor_factory is None else processor_factory
-        )
         self.frame_feature_cache_size = frame_feature_cache_size
         if type(frame_feature_cache_bytes) is not int or frame_feature_cache_bytes < 1:
             raise ValueError("frame_feature_cache_bytes must be a positive integer.")
@@ -273,8 +205,7 @@ class Sam3VideoInference:
         image_model = self.image_model
         backbone = (
             image_model.backbone
-            if self.processor_factory is _default_processor
-            and type(image_model) is Sam3Image
+            if type(image_model) is Sam3Image
             and type(image_model.backbone) is SAM3VLBackbone
             and image_model.inst_interactive_predictor is None
             and image_model.backbone.can_replay_trunk
@@ -310,7 +241,7 @@ class Sam3VideoInference:
         """
         if type(track) is not bool:
             raise ValueError("track must be a boolean.")
-        processor = self.processor_factory(
+        processor = Sam3Processor(
             self.image_model,
             resolution=self.resolution,
             confidence_threshold=self.confidence_threshold,
@@ -549,17 +480,9 @@ class Sam3VideoInference:
         points = inference_state["point_prompt"]
         point_labels = inference_state["point_labels"]
         if points is not None and point_labels is not None:
-            if isinstance(processor, Sam3Processor):
-                frame_state = processor.add_point_prompt(
-                    points.tolist(), point_labels.tolist(), frame_state, run_grounding=False,
-                )
-            else:
-                # Custom processors implement the single-point video protocol.
-                for point, label in zip(points, point_labels, strict=True):
-                    frame_state = processor.add_point_prompt(
-                        [float(value) for value in point], bool(label),
-                        frame_state, run_grounding=False,
-                    )
+            frame_state = processor.add_point_prompt(
+                points.tolist(), point_labels.tolist(), frame_state, run_grounding=False,
+            )
         processor.confidence_threshold = threshold
         frame_state = processor.predict(frame_state)
         return _state_to_video_outputs(
@@ -594,7 +517,6 @@ class Sam3VideoInference:
             if backbone is None:
                 encoded = processor.set_image(frame)
             else:
-                assert isinstance(processor, Sam3Processor)
                 batch = transform(frame, processor.resolution)[None]
                 encoded = backbone.vision_backbone.trunk(
                     cast_visual_input(batch, model_precision(processor.model)), staged=True

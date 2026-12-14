@@ -12,11 +12,17 @@ from threading import Event, Thread
 import pytest
 from PIL import Image
 
+import sam3_mlx.model.sam3_video_inference as sam3_video_inference
 from sam3_mlx.model.sam3_video_inference import Sam3VideoInference, VideoInferenceState
 from sam3_mlx.model.sam3_video_predictor import Sam3VideoPredictor
-from tests.api._stubs import FRAME_SIZE, FakeImageProcessor
+from tests.api._stubs import FRAME_SIZE, FakeImageProcessor, StubImageModel
 
 type Resource = str | os.PathLike[str] | Sequence[Image.Image]
+
+
+@pytest.fixture(autouse=True)
+def _patch_processor(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sam3_video_inference, "Sam3Processor", FakeImageProcessor)
 
 
 def _frames(count: int = 1) -> list[Image.Image]:
@@ -25,7 +31,7 @@ def _frames(count: int = 1) -> list[Image.Image]:
 
 def _predictor(model: Sam3VideoInference | None = None) -> Sam3VideoPredictor:
     if model is None:
-        model = Sam3VideoInference(image_model=object(), processor_factory=FakeImageProcessor)
+        model = Sam3VideoInference(image_model=StubImageModel())
     return Sam3VideoPredictor(model)
 
 
@@ -33,7 +39,7 @@ class _BlockingInit(Sam3VideoInference):
     """Hold ``init_state`` until released, recording the states it creates."""
 
     def __init__(self) -> None:
-        super().__init__(image_model=object(), processor_factory=FakeImageProcessor)
+        super().__init__(image_model=StubImageModel())
         self.started = Event()
         self.release = Event()
         self.states: list[VideoInferenceState] = []
@@ -124,7 +130,9 @@ def test_close_provider_failure_still_removes_and_cancels_session(
         predictor.cancel_propagation("bad-close")
 
 
-def test_busy_session_does_not_block_other_sessions() -> None:
+def test_busy_session_does_not_block_other_sessions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Closing a session that is mid-request waits on that session only."""
     hold, entered, release = Event(), Event(), Event()
 
@@ -135,9 +143,8 @@ def test_busy_session_does_not_block_other_sessions() -> None:
                 assert release.wait(timeout=5)
             return super().set_image(image)
 
-    predictor = _predictor(
-        Sam3VideoInference(image_model=object(), processor_factory=_BlockingProcessor)
-    )
+    monkeypatch.setattr(sam3_video_inference, "Sam3Processor", _BlockingProcessor)
+    predictor = _predictor(Sam3VideoInference(image_model=StubImageModel()))
     predictor.start_session(_frames(), session_id="busy")
     predictor.start_session(_frames(), session_id="idle")
     hold.set()

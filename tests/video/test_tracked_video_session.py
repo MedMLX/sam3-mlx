@@ -15,10 +15,12 @@ from medmlx_core.runtime import require_mlx_runtime
 from numpy.typing import NDArray
 from PIL import Image, UnidentifiedImageError
 
+import sam3_mlx.model.sam3_video_inference as sam3_video_inference
+from sam3_mlx.model.sam3_image import Sam3Image
 from sam3_mlx.model.sam3_video_inference import Sam3VideoInference, VideoOutputs
 from sam3_mlx.model.sam3_video_predictor import Sam3VideoPredictor
 from sam3_mlx.tracking import LOW_SCORE_THRESH
-from tests.api._stubs import FRAME_SIZE
+from tests.api._stubs import FRAME_SIZE, StubImageModel
 from tests._paths import MEDICAL_FIXTURE_ROOT
 
 WIDTH, HEIGHT = FRAME_SIZE
@@ -61,9 +63,9 @@ class _SceneProcessor:
         return state
 
     def add_point_prompt(
-        self, point: list[float], label: bool, state: dict[str, object], *, run_grounding: bool = True,
+        self, points: list[list[float]], labels: list[bool], state: dict[str, object], *, run_grounding: bool = True,
     ) -> dict[str, object]:
-        del point, label, run_grounding
+        del points, labels, run_grounding
         return state
 
     def predict(self, state: dict[str, object]) -> dict[str, object]:
@@ -82,7 +84,9 @@ class _SceneProcessor:
         }
 
 
-def _model(scene: Scene) -> tuple[Sam3VideoInference, list[_SceneProcessor]]:
+def _model(
+    monkeypatch: pytest.MonkeyPatch, scene: Scene
+) -> tuple[Sam3VideoInference, list[_SceneProcessor]]:
     processors: list[_SceneProcessor] = []
 
     def factory(
@@ -92,7 +96,8 @@ def _model(scene: Scene) -> tuple[Sam3VideoInference, list[_SceneProcessor]]:
         processors.append(_SceneProcessor(scene, confidence_threshold))
         return processors[-1]
 
-    return Sam3VideoInference(image_model=object(), processor_factory=factory), processors
+    monkeypatch.setattr(sam3_video_inference, "Sam3Processor", factory)
+    return Sam3VideoInference(image_model=StubImageModel()), processors
 
 
 def _frames(count: int) -> list[Image.Image]:
@@ -133,8 +138,10 @@ def _propagate(
     ]
 
 
-def test_tracked_session_keeps_ids_and_aligns_masks_boxes_and_scores() -> None:
-    model, _ = _model(_crossing)
+def test_tracked_session_keeps_ids_and_aligns_masks_boxes_and_scores(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    model, _ = _model(monkeypatch, _crossing)
     untracked = _propagate(model, _crossing, track=False)
     assert {labels["left"] for _, labels in untracked} == {0, 1}  # frame-local ids flip
 
@@ -143,7 +150,9 @@ def test_tracked_session_keeps_ids_and_aligns_masks_boxes_and_scores() -> None:
     assert all(labels == {"left": 0, "right": 1} for _, labels in tracked)
 
 
-def test_tracking_uses_low_score_detections_and_holds_back_new_objects() -> None:
+def test_tracking_uses_low_score_detections_and_holds_back_new_objects(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """A dimmed object stays tracked below the threshold; a late one waits three frames."""
 
     def scene(frame_idx: int) -> list[SceneObject]:
@@ -155,7 +164,7 @@ def test_tracking_uses_low_score_detections_and_holds_back_new_objects() -> None
         objects.append(("faint", (500.0, 400.0, 560.0, 460.0), 0.3))
         return objects
 
-    model, processors = _model(scene)
+    model, processors = _model(monkeypatch, scene)
     untracked = _propagate(model, scene, track=False)
     assert ["left" in labels for _, labels in untracked] == [f not in (3, 4) for f in range(8)]
     assert processors[-1].thresholds == [0.5] * 9
@@ -167,7 +176,9 @@ def test_tracking_uses_low_score_detections_and_holds_back_new_objects() -> None
     assert all("faint" not in labels for _, labels in tracked)
 
 
-def test_tracking_includes_the_low_score_boundary_only_for_an_existing_track() -> None:
+def test_tracking_includes_the_low_score_boundary_only_for_an_existing_track(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """The image filter is strict. ByteTrack admits a match at exactly its lower bound."""
     def scene(frame_idx: int) -> list[SceneObject]:
         score = (0.8, LOW_SCORE_THRESH, 0.09)[frame_idx]
@@ -176,7 +187,7 @@ def test_tracking_includes_the_low_score_boundary_only_for_an_existing_track() -
             ("faint", (200., 100., 230., 130.), LOW_SCORE_THRESH),
         ]
 
-    model, _ = _model(scene)
+    model, _ = _model(monkeypatch, scene)
     state = model.init_state(_frames(3), track=True)
     model.add_prompt(state, frame_idx=0, text_str="object")
     tracked = [
@@ -190,8 +201,10 @@ def test_tracking_includes_the_low_score_boundary_only_for_an_existing_track() -
     assert _labeled(scene, 1, detections) == {"existing": 0, "faint": 1}
 
 
-def test_both_directions_share_ids_through_the_predictor() -> None:
-    model, _ = _model(_crossing)
+def test_both_directions_share_ids_through_the_predictor(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    model, _ = _model(monkeypatch, _crossing)
     predictor = Sam3VideoPredictor(model)
     session_id = predictor.start_session(_frames(8), track=True)["session_id"]
     predictor.add_prompt(session_id, frame_idx=4, text="object")
@@ -203,11 +216,13 @@ def test_both_directions_share_ids_through_the_predictor() -> None:
     predictor.close_session(session_id, run_gc_collect=False)
 
 
-def test_failed_reprompt_preserves_prompt_frame_and_track_ids(tmp_path: Path) -> None:
+def test_failed_reprompt_preserves_prompt_frame_and_track_ids(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     for index, image in enumerate(_frames(2)):
         image.save(tmp_path / f"{index}.png")
     (tmp_path / "2.png").write_bytes(b"unreadable frame")
-    model, _ = _model(_crossing)
+    model, _ = _model(monkeypatch, _crossing)
     state = model.init_state(tmp_path, track=True)
     model.add_prompt(state, frame_idx=0, text_str="original")
     first, = model.propagate_in_video(state, max_frame_num_to_track=0)
@@ -221,14 +236,16 @@ def test_failed_reprompt_preserves_prompt_frame_and_track_ids(tmp_path: Path) ->
     assert restarted[0] == 0
 
 
-def test_chunks_continue_while_new_prompts_and_jumps_restart_tracking() -> None:
+def test_chunks_continue_while_new_prompts_and_jumps_restart_tracking(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     def scene(frame_idx: int) -> list[SceneObject]:
         objects = _crossing(frame_idx)
         if frame_idx >= 2:
             objects.append(("late", (300.0, 300.0, 360.0, 360.0), 0.7))
         return objects
 
-    model, _ = _model(scene)
+    model, _ = _model(monkeypatch, scene)
     whole = _propagate(model, scene, track=True)
     state = model.init_state(_frames(8), track=True)
     model.add_prompt(state, frame_idx=0, text_str="object")
@@ -256,7 +273,7 @@ def test_chunks_continue_while_new_prompts_and_jumps_restart_tracking() -> None:
     assert restarted == [restarted[0]] * 2 and sorted(restarted[0].values()) == [0, 1, 2]
 
 
-def _seeded_model() -> object:
+def _seeded_model() -> Sam3Image:
     from sam3_mlx.model_builder import build_sam3_image_model
 
     mx.random.seed(20261012)
@@ -314,8 +331,10 @@ def test_seeded_model_tracks_a_static_clip() -> None:
 
 
 @pytest.mark.parametrize("track", [False, True])
-def test_session_tracking_flag_reaches_the_state(track: bool) -> None:
-    model, _ = _model(_crossing)
+def test_session_tracking_flag_reaches_the_state(
+    monkeypatch: pytest.MonkeyPatch, track: bool
+) -> None:
+    model, _ = _model(monkeypatch, _crossing)
     predictor = Sam3VideoPredictor(model)
     session_id = predictor.start_session(_frames(1), track=track)["session_id"]
     response = predictor.add_prompt(session_id, frame_idx=0, text="object")

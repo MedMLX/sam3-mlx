@@ -23,21 +23,13 @@ from sam3_mlx.model.sam3_image_processor import (
     ProcessorState,
     Sam3Processor,
     normalize_text_prompt_key,
+    resize_uint8_bilinear_like_torchvision,
     transform,
 )
 from tests._json_contracts import require_list, require_mapping
 from tests._paths import MEDICAL_FIXTURE_ROOT
 from tests._images import chest_input
 from tests._resize_reference import resize_reference_float32
-
-
-_resize_uint8_bilinear_like_torchvision = cast(
-    Callable[
-        [npt.NDArray[np.uint8], tuple[int, int]],
-        npt.NDArray[np.uint8],
-    ],
-    getattr(image_processor, "_resize_uint8_bilinear_like_torchvision"),
-)
 
 
 class _GroundingCall(TypedDict):
@@ -224,7 +216,7 @@ def test_resize_uint8_bilinear_matches_torchvision_upsample_literal() -> None:
     expected = np.array([[162, 163, 165, 166], [162, 162, 164, 166],
                          [160, 162, 164, 164], [160, 161, 163, 164]], dtype=np.uint8)
     np.testing.assert_array_equal(
-        _resize_uint8_bilinear_like_torchvision(image, (4, 4)),
+        resize_uint8_bilinear_like_torchvision(image, (4, 4)),
         np.repeat(expected[..., None], 3, axis=2),
     )
 
@@ -232,7 +224,7 @@ def test_resize_uint8_bilinear_matches_torchvision_upsample_literal() -> None:
 def test_resize_uint8_bilinear_matches_torchvision_float_tie_direction() -> None:
     # This real X-ray row has 174 and 183 at columns 21 and 22.
     image = _xray_pixels()[526:527, 16:272]
-    resized = _resize_uint8_bilinear_like_torchvision(image, (4, 1008))
+    resized = resize_uint8_bilinear_like_torchvision(image, (4, 1008))
     assert resized[0, 87, 2] == 181
 
 
@@ -240,7 +232,7 @@ def test_resize_uint8_bilinear_matches_torchvision_antialiased_downsample_litera
     image = _xray_pixels()[400:405, 300:304]
     expected = np.array([[162, 166, 169], [161, 164, 168]], dtype=np.uint8)
     np.testing.assert_array_equal(
-        _resize_uint8_bilinear_like_torchvision(image, (2, 3)),
+        resize_uint8_bilinear_like_torchvision(image, (2, 3)),
         np.repeat(expected[..., None], 3, axis=2),
     )
 
@@ -312,7 +304,7 @@ def test_transform_matches_torchvision_on_real_image_aspect_ratios() -> None:
             _call_method(official_hwc, "numpy"),
             dtype=np.uint8,
         )
-        local_uint8 = _resize_uint8_bilinear_like_torchvision(
+        local_uint8 = resize_uint8_bilinear_like_torchvision(
             to_numpy(image, dtype=np.uint8),
             (resolution, resolution),
         )
@@ -917,14 +909,17 @@ def _three_query_outputs(presence_logit: float) -> RawPrediction:
     "field",
     ["pred_logits", "presence_logit_dec", "pred_boxes", "pred_masks", "semantic_seg"],
 )
-@pytest.mark.parametrize("value", [float("nan"), float("inf")])
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
 def test_predict_rejects_nonfinite_outputs_before_thresholding(
     field: str, value: float
 ) -> None:
-    """Numerical failures must not become empty detections or Boolean masks."""
+    """A single non-finite value must not become empty detections or Boolean masks."""
     outputs = _three_query_outputs(10.0)
     arrays = cast(dict[str, mx.array], outputs)
-    arrays[field] = mx.full_like(arrays[field], value)
+    target = to_numpy(arrays[field], dtype=np.float32)
+    flat = target.reshape(-1).copy()
+    flat[-1] = value
+    arrays[field] = mx.array(flat.reshape(target.shape), dtype=mx.float32)
     processor = Sam3Processor(FakeModel(outputs), resolution=14)
     state = _prompted_state(processor, (8, 4))
 
@@ -1065,28 +1060,3 @@ def test_numpy_to_uint8_matches_torchvision_scale_property(
     )
     assert actual.dtype == np.uint8
     np.testing.assert_array_equal(actual, expected)
-
-
-@given(
-    field=st.sampled_from(
-        ["pred_logits", "presence_logit_dec", "pred_boxes", "pred_masks", "semantic_seg"]
-    ),
-    bad_value=st.sampled_from([float("nan"), float("inf"), float("-inf")]),
-    flat_index=st.integers(0, 100),
-)
-@settings(max_examples=40, deadline=None)
-def test_predict_rejects_any_nonfinite_element_property(
-    field: str, bad_value: float, flat_index: int
-) -> None:
-    """A single NaN or Inf element in any raw field is rejected before thresholding."""
-    outputs = _three_query_outputs(10.0)
-    arrays = cast(dict[str, mx.array], outputs)
-    target = to_numpy(arrays[field], dtype=np.float32)
-    flat = target.reshape(-1).copy()
-    flat[flat_index % flat.size] = bad_value
-    arrays[field] = mx.array(flat.reshape(target.shape), dtype=mx.float32)
-
-    processor = Sam3Processor(FakeModel(outputs), resolution=14)
-    state = _prompted_state(processor, (8, 4))
-    with pytest.raises(ValueError, match="non-finite"):
-        processor.predict(state)

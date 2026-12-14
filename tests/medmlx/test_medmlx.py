@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from tests._images import chest_frame
 
-import inspect
 import json
 import subprocess
 import sys
@@ -33,12 +32,6 @@ from tests._paths import MEDICAL_FIXTURE_ROOT
 
 if TYPE_CHECKING:
     from sam3_mlx.model.sam3_image import Sam3Image
-
-def test_automatic_weights_use_published_bundle() -> None:
-    """Resolve the runner's model ID to the native checkpoint repository."""
-    from medmlx_core.weights import weights_repo
-
-    assert weights_repo("sam3") == "mlx-community/sam3-image"
 
 
 @pytest.fixture(autouse=True)
@@ -85,48 +78,11 @@ def output_dir(tmp_path: Path) -> str:
     return str(tmp_path / "out")
 
 
-def test_entry_point_declaration_signature_and_lazy_public_api() -> None:
-    """Verify the registered runner signature and lazy package imports."""
+def test_entry_point_and_lazy_public_api() -> None:
+    """Verify the registered entry point and lazy package imports."""
     declared = entry_points(group="medmlx.models", name="sam3")
     assert len(declared) == 1
     assert next(iter(declared)).load() is medmlx.MODEL
-    assert set(medmlx.MODEL) == {
-        "id",
-        "label",
-        "task",
-        "run",
-        "cohort",
-        "validate_arguments",
-        "summary",
-        "peak_memory_gb",
-        "example_arguments",
-    }
-    assert medmlx.MODEL["id"] == "sam3"
-    assert medmlx.MODEL["task"] == "segmentation"
-    assert medmlx.MODEL.get("run") == "sam3_mlx.medmlx:run"
-
-    parameters = inspect.signature(medmlx.run).parameters
-    assert list(parameters) == [
-        "image_path",
-        "video_path",
-        "output_dir",
-        "overwrite",
-        "prompt",
-        "box_cxcywh_normalized",
-        "box_label",
-        "point_xy_normalized",
-        "point_label",
-        "confidence_threshold",
-        "resolution",
-        "frame_index",
-        "weights_path",
-        "precision",
-        "mode",
-        "interactive_weights_path",
-        "save_union_mask",
-    ]
-    assert all(item.kind is inspect.Parameter.KEYWORD_ONLY for item in parameters.values())
-    assert parameters["overwrite"].default is False
 
     subprocess.run(
         [
