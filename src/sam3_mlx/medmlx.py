@@ -391,7 +391,10 @@ def _load(options: ModelOptions) -> _Loaded:
             "sam3", options.weights_path
         )
         request_matmul_precision(options.precision)
-        import_mlx()
+        mx_runtime = import_mlx()
+        from sam3_mlx.mlx_runtime import apply_cache_limit
+
+        apply_cache_limit(mx_runtime)
         check_matmul_precision(options.precision)
         from sam3_mlx.model_builder import INTERACTIVE_WEIGHTS_ID
 
