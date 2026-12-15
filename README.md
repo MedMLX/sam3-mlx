@@ -198,7 +198,7 @@ Weight terms are the [SAM License](https://github.com/MedMLX/sam3-mlx/blob/v0.4.
 Use the [MedMLX MCP server](https://github.com/MedMLX/medmlx/blob/main/docs/mcp.md) to run `sam3` from an MCP client. Weights download on first use.
 
 ```sh
-uv tool install --python 3.13 "medmlx[segment,mcp]"
+uv tool install --python 3.13 --with "medmlx-core>=0.3.6,<0.3.7" "medmlx[segment,mcp]"
 MEDMLX="$(uv tool dir --bin --color never)/medmlx"
 mkdir -p "$HOME/medmlx-work"
 claude mcp add --scope user medmlx -- "$MEDMLX" serve --root "$HOME/medmlx-work"

@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Literal, cast
 
 import numpy as np
+from medmlx_core.declarations import ModelDeclaration
 from medmlx_core.errors import (
     AssetNotReadyError,
     InvalidInputError,
@@ -47,7 +48,7 @@ type RunResult = _RunResult[dict[str, JsonValue]]
 # Descriptor exposed through the ``medmlx.models`` entry point
 # (``sam3 = "sam3_mlx.medmlx:MODEL"`` in pyproject.toml); ``run`` names the
 # callable as ``module:function``.
-MODEL = {
+MODEL: ModelDeclaration = {
     "id": "sam3",
     "label": "SAM 3 image segmentation",
     "task": "segmentation",
