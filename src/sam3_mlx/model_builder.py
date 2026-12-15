@@ -18,7 +18,7 @@ from sam3_mlx.checkpoint_loading import (
     read_interactive_checkpoint,
 )
 from sam3_mlx.checkpoint_mapping import flatten_model_parameters
-from sam3_mlx.mlx_runtime import apply_cache_limit, evaluate_boundary
+from sam3_mlx.mlx_runtime import evaluate_boundary
 from sam3_mlx.model.interactive_image import InteractiveImage
 from sam3_mlx.model.sam1_task_predictor import SAM3InteractiveImagePredictor
 from sam3_mlx.model.sam3_image import Sam3Image
@@ -177,7 +177,7 @@ def build_sam3_image_model(
     """
     policy = parse_precision(precision)
     request_matmul_precision(policy)
-    apply_cache_limit(import_mlx())
+    import_mlx()
     check_matmul_precision(policy)
     if interactive_checkpoint_path is not None and not enable_inst_interactivity:
         raise ValueError(
@@ -331,7 +331,7 @@ def build_sam3_video_model(
     elif checkpoint_path is not None:
         raise ValueError("Pass checkpoint_path or image_model, not both.")
     else:
-        apply_cache_limit(import_mlx())
+        import_mlx()
     return Sam3VideoInference(
         image_model,
         resolution=resolution,

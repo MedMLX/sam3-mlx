@@ -38,8 +38,8 @@ source .venv/bin/activate
 uv pip install "sam3-mlx>=0.4.2"
 ```
 
-For the interactive runner and repeated prompts, run `uv sync --locked`
-from the source checkout and use its `.venv` environment.
+The interactive runner and repeated prompts keep the model loaded between calls.
+For them, run `uv sync --locked` in a source checkout and use its `.venv` environment.
 
 ## Run
 
@@ -206,7 +206,6 @@ first frame gets IDs immediately. Later arrivals need three more detections.
 With the default threshold of 0.5, a score as low as 0.1 can continue
 an active track. Starting or recovering a track requires at least 0.5.
 
-Version 0.4.2 caches four frames by default. In the [development version](https://github.com/MedMLX/sam3-mlx/tree/dev),
 `build_sam3_predictor` accepts the following cache limits.
 
 | Option | Default per session |
