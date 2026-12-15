@@ -12,15 +12,17 @@ passes that pyramid and the original image size to
 from __future__ import annotations
 
 from collections.abc import Sequence
+from typing import cast
 
 import mlx.core as mx
-from mlx import nn
 import numpy as np
+from medmlx_core.hole_fill import small_components
+from medmlx_core.typing import MlxRuntime
+from mlx import nn
 
 from sam3_mlx.mlx_runtime import scalar_int, to_numpy
 from sam3_mlx.model.data_misc import interpolate, resize_binary
 from sam3_mlx.model.prompt_state import prompt_values
-from sam3_mlx.perflib.small_components import small_components
 from sam3_mlx.sam.mask_decoder import MaskDecoder
 from sam3_mlx.sam.prompt_encoder import (
     EMBED_DIM,
@@ -163,7 +165,9 @@ class SAM3InteractiveImagePredictor(nn.Module):
         masks_prompt = None
         if mask_input is not None:
             if isinstance(mask_input, mx.array):
-                if mask_input.dtype != mx.float32 or not scalar_int(mx.all(mx.isfinite(mask_input))):
+                if mask_input.dtype != mx.float32 or not scalar_int(
+                    mx.all(mx.isfinite(mask_input))
+                ):
                     raise ValueError("Device mask_input must contain finite float32 logits")
                 logits = mask_input
             else:
@@ -258,7 +262,9 @@ def postprocess_masks(
     including those touching the border, are set to logit 10 before the
     bilinear resize. The binary path thresholds at zero during resizing.
     """
-    is_hole = small_components(mask_logits <= _MASK_THRESHOLD, _MAX_HOLE_AREA)
+    is_hole = small_components(
+        mask_logits <= _MASK_THRESHOLD, _MAX_HOLE_AREA, mx=cast(MlxRuntime, mx)
+    )
     mask_logits = mx.where(is_hole, _MASK_THRESHOLD + 10.0, mask_logits)
     if binary:
         return resize_binary(mask_logits, original_size, sigmoid=False)

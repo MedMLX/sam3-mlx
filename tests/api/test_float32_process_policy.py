@@ -20,7 +20,11 @@ y = (x @ mx.ones((2, 2), dtype=mx.float32))[0, 0].item()
 if y == 2 + 2**-14:
     sys.exit(77)  # This hardware did not select reduced products.
 from medmlx_core.errors import MissingDependencyError
-from sam3_mlx.model_builder import build_sam3_image_model, build_sam3_predictor, build_sam3_video_model
+from sam3_mlx.model_builder import (
+    build_sam3_image_model,
+    build_sam3_predictor,
+    build_sam3_video_model,
+)
 try:
     if sys.argv[1] == 'image':
         build_sam3_image_model(load_from_HF=False)

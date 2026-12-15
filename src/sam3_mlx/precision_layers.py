@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Protocol, cast
 
 import mlx.core as mx
 from medmlx_core.precision_tiers import copy_layer, precision_layers
+from medmlx_core.typing import NeuralRuntime
 from mlx import nn
 
 from sam3_mlx.attention_metal import HEAD_DIM as _NARROW_HEAD_DIM
@@ -15,6 +15,14 @@ from sam3_mlx.attention_metal import attention_head_dim_32
 if TYPE_CHECKING:
     from medmlx_core.typing import MlxRuntime
 
+
+class _GeluApproxRuntime(Protocol):
+    def gelu_approx(self, x: mx.array) -> mx.array: ...
+
+
+_nn_gelu = cast(NeuralRuntime, nn).gelu
+_nn_gelu_approx = cast(_GeluApproxRuntime, nn).gelu_approx
+
 _LAYERS = precision_layers(mx=cast("MlxRuntime", mx))
 AutocastLinear = cast(type[nn.Linear], _LAYERS.linear)
 AutocastConv2d = cast(type[nn.Conv2d], _LAYERS.conv2d)
@@ -22,12 +30,6 @@ AutocastConvTranspose2d = cast(type[nn.ConvTranspose2d], _LAYERS.conv_transpose2
 Float32LayerNorm = cast(type[nn.LayerNorm], _LAYERS.layer_norm)
 Float32GroupNorm = cast(type[nn.GroupNorm], _LAYERS.group_norm)
 Float32GELU = cast(type[nn.GELU], _LAYERS.gelu)
-
-
-def _array_call(operation: object, x: mx.array) -> mx.array:
-    # These MLX calls have unannotated inputs but take and return one array.
-    """Call an MLX unary layer with its array input and output contract."""
-    return cast(Callable[[mx.array], mx.array], operation)(x)
 
 
 class MultiHeadAttention(nn.MultiHeadAttention):
@@ -57,12 +59,12 @@ class MultiHeadAttention(nn.MultiHeadAttention):
 def gelu(x: mx.array) -> mx.array:
     """Evaluate BF16 GELU in FP32, then cast back; other dtypes pass through."""
     value = x.astype(mx.float32) if x.dtype == mx.bfloat16 else x
-    return _array_call(getattr(nn, "gelu"), value).astype(x.dtype)
+    return _nn_gelu(value).astype(x.dtype)
 
 
 def gelu_tanh(x: mx.array) -> mx.array:
     """The tanh GELU approximation used by the cuBLASLt epilogue."""
-    return _array_call(getattr(nn, "gelu_approx"), x)
+    return _nn_gelu_approx(x)
 
 
 def attention(

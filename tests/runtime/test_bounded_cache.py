@@ -1,8 +1,9 @@
 import gc
 
-from hypothesis import given, settings, strategies as st
 import mlx.core as mx
 import numpy as np
+from hypothesis import given, settings
+from hypothesis import strategies as st
 
 from sam3_mlx.mlx_runtime import evaluate_boundary, to_numpy
 from sam3_mlx.model.bounded_cache import BoundedLRUCache

@@ -1,4 +1,4 @@
-"""MLX port of TorchVision's ``roi_align`` with adaptive sampling (NCHW features, bilinear sampling)."""
+"""MLX port of TorchVision's ``roi_align`` with adaptive bilinear sampling on NCHW features."""
 
 from __future__ import annotations
 

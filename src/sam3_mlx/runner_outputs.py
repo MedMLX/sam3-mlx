@@ -7,7 +7,7 @@ import os
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import TYPE_CHECKING, BinaryIO
+from typing import TYPE_CHECKING, BinaryIO, Protocol, cast
 
 import numpy as np
 from medmlx_core.errors import InvalidInputError, ModelExecutionError
@@ -20,7 +20,7 @@ if TYPE_CHECKING:
     from sam3_mlx.model.sam3_image_processor import MaskBatches
     from sam3_mlx.runner_inputs import ImageRequest
 
-type JsonValue = str | int | float | bool | None | list[JsonValue] | dict[str, JsonValue]
+type JsonValue = str | int | float | bool | list[JsonValue] | dict[str, JsonValue] | None
 # Return value of ``run``: output paths and artifact metadata by role, and the prediction record.
 type RunResult = _RunResult[dict[str, JsonValue]]
 
@@ -39,9 +39,10 @@ def _write_masks(path: Path, masks: np.ndarray | MaskBatches, union: np.ndarray 
         return
     from sam3_mlx.mlx_runtime import to_numpy
 
-    write_header: Callable[[BinaryIO, dict[str, object]], None] = getattr(
-        np.lib.format, "write_array_header_1_0"
-    )
+    class _NpyFormat(Protocol):
+        def write_array_header_1_0(self, fp: BinaryIO, d: dict[str, object]) -> None: ...
+
+    write_header = cast(_NpyFormat, np.lib.format).write_array_header_1_0
     with path.open("wb") as stream:
         write_header(stream, {
             "descr": np.dtype(np.bool_).str, "fortran_order": False, "shape": masks.shape,

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
-from typing import TYPE_CHECKING, Literal, TypeAlias, cast
+from typing import TYPE_CHECKING, Literal, Protocol, cast
 
 from medmlx_core.errors import InvalidInputError
 from medmlx_core.precision_tiers import (
@@ -28,7 +28,14 @@ if TYPE_CHECKING:
     from medmlx_core.typing import MlxRuntime
     from mlx import nn
 
-PrecisionPolicy: TypeAlias = Literal["fp32", "tf32", "bf16"]
+type PrecisionPolicy = Literal["fp32", "tf32", "bf16"]
+
+
+class _PolicyTarget(Protocol):
+    precision: PrecisionPolicy
+    compute_dtype: object
+
+    def update_modules(self, modules: object) -> object: ...
 
 _POLICY_TO_TIER: dict[PrecisionPolicy, TierPrecision] = {
     "fp32": "source-fp32",
@@ -120,8 +127,9 @@ def apply_precision_policy(model: nn.Module, policy: PrecisionPolicy) -> None:
 
     model.set_dtype(mx.float32)
     _configure_autocast_layers(model, bf16=policy == "bf16")
-    setattr(model, "precision", policy)
-    setattr(model, "compute_dtype", compute_dtype_for_policy(policy))
+    target = cast(_PolicyTarget, model)
+    target.precision = policy
+    target.compute_dtype = compute_dtype_for_policy(policy)
     for owner in (model, getattr(model, "backbone", None)):
         for name in ("clear_compiled_visual", "clear_compiled_grounding"):
             clearer = getattr(owner, name, None)
@@ -175,4 +183,4 @@ def _configure_autocast_layers(model: nn.Module, *, bf16: bool) -> None:
             replacement.set_dtype(mx.bfloat16)
         if replacement is not module:
             replacements.append((name, replacement))
-    getattr(model, "update_modules")(tree_unflatten(replacements))
+    cast(_PolicyTarget, model).update_modules(tree_unflatten(replacements))

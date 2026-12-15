@@ -1,13 +1,12 @@
 from __future__ import annotations
 
-from tests._images import chest_frame
-
 import numpy as np
 import pytest
 from PIL import Image
 
 import sam3_mlx
 import sam3_mlx.model.sam3_video_inference as sam3_video_inference
+from tests._images import chest_frame
 from tests.api._stubs import FRAME_SIZE, FakeImageProcessor, StubImageModel
 
 

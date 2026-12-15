@@ -163,9 +163,10 @@ class Sam3VideoPredictor:
         return {"frame_index": frame_idx, "outputs": outputs}
 
     def cancel_propagation(self, session_id: str) -> dict[str, bool]:
-        """Stop the session's active stream after its current frame; returns ``{"is_success": True}``.
+        """Stop the session's active stream after its current frame.
 
-        A stream that has not started yet is not affected.
+        Returns ``{"is_success": True}``. A stream that has not started yet is
+        not affected.
 
         Raises:
             RuntimeError: If the session is missing.
@@ -180,7 +181,7 @@ class Sam3VideoPredictor:
         start_frame_idx: int | None = None,
         max_frame_num_to_track: int | None = None,
         output_prob_thresh: float | None = None,
-    ) -> Generator[FrameResponse, None, None]:
+    ) -> Generator[FrameResponse]:
         """Stream ``FrameResponse`` items while re-running the prompt on each frame.
 
         ``propagation_direction`` is ``"both"`` (forward then backward), ``"forward"``

@@ -10,7 +10,7 @@ batch-first ``(B, H*W, C)``; the prompt is sequence-first ``(L, B, C)``.
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import cast
+from typing import Protocol, cast
 
 import mlx.core as mx
 from mlx import nn
@@ -19,8 +19,12 @@ from sam3_mlx.mlx_runtime import evaluate_boundary
 from sam3_mlx.model.bounded_cache import BoundedLRUCache, weak_method
 from sam3_mlx.model.model_misc import MLP, MultiheadAttention, relu
 
-# MLX exports einsum without operand types.
-_einsum = cast(Callable[..., mx.array], getattr(mx, "einsum"))
+
+class _EinsumRuntime(Protocol):
+    def einsum(self, subscripts: str, *operands: mx.array) -> mx.array: ...
+
+
+_einsum: Callable[..., mx.array] = cast(_EinsumRuntime, mx).einsum
 
 
 class MaskPredictor(nn.Module):
@@ -32,7 +36,7 @@ class MaskPredictor(nn.Module):
         self.mask_embed = MLP(hidden_dim, hidden_dim, mask_dim, 3)
 
     def __call__(self, obj_queries: mx.array, pixel_embed: mx.array) -> mx.array:
-        """Return mask logits ``(B, Q, H, W)`` from ``(B, Q, C)`` queries and NHWC ``(B, H, W, mask_dim)`` pixels."""
+        """Return ``(B, Q, H, W)`` mask logits from ``(B, Q, C)`` and ``(B, H, W, mask_dim)``."""
         return _einsum("bqc,bhwc->bqhw", self.mask_embed(obj_queries), pixel_embed)
 
 
@@ -41,7 +45,7 @@ class PixelDecoder(nn.Module):
 
     Starting from the lowest-resolution level, each step upsamples the running
     feature (nearest neighbor) to the next level's size, adds that level, then
-    applies a 3x3 convolution, GroupNorm(8) and ReLU. At most
+    applies a 3x3 convolution, GroupNorm(8) and ReLU. Up to
     ``num_upsampling_stages`` steps are supported.
     """
 
@@ -58,7 +62,7 @@ class PixelDecoder(nn.Module):
         ]
 
     def __call__(self, feats: list[mx.array], *, staged: bool = False) -> mx.array:
-        """Fuse NHWC levels (highest to lowest resolution) into one NHWC map at the first level's resolution.
+        """Fuse NHWC levels (high to low res) into one NHWC map at the finest level's size.
 
         ``staged`` evaluates each level before the next is built; leave it off
         inside ``mx.compile``.

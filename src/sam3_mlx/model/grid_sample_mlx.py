@@ -8,7 +8,6 @@ from typing import cast
 import mlx.core as mx
 from medmlx_core.typing import MetalKernel
 
-
 _SOURCE = """
         uint elem = thread_position_in_grid.x;
         int H = x_shape[1];

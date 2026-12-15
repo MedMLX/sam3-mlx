@@ -99,10 +99,12 @@ exclude = [
 ]
 
 [tool.ruff]
+line-length = 100
 target-version = "py313"
 
 [tool.ruff.lint]
-select = ["E4", "E7", "E9", "F", "B007", "B023", "B026", "BLE001", "TID251", "TID252", "ANN401"]
+extend-select = ["BLE001", "TID251", "TID252", "ANN401"]
+select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
 
 [tool.ruff.lint.flake8-tidy-imports]
 ban-relative-imports = "all"
@@ -127,7 +129,3 @@ dev = [
 environments = ["sys_platform == 'darwin' and platform_machine == 'arm64'"]
 required-environments = ["sys_platform == 'darwin' and platform_machine == 'arm64'"]
 constraint-dependencies = ["setuptools>=84.1.0", "filelock>=4.2.1"]
-
-[tool.uv.sources]
-# Keep development installs reproducible until medmlx-core 0.3.7 reaches PyPI.
-medmlx-core = { git = "https://github.com/MedMLX/medmlx.git", subdirectory = "packages/core", rev = "7dca9b66925591a77c208b38c28d725726283498" }

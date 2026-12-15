@@ -17,8 +17,8 @@ from sam3_mlx.model.maskformer_segmentation import (
     UniversalSegmentationHead,
 )
 from sam3_mlx.model.model_misc import (
-    DotProductScoring,
     MLP,
+    DotProductScoring,
     MultiheadAttention,
     TransformerWrapper,
 )
@@ -156,7 +156,7 @@ def create_segmentation_head() -> UniversalSegmentationHead:
 
 
 def create_geometry_encoder() -> SequenceGeometryEncoder:
-    """Build the fixed prompt encoder for points and boxes (3 pre-norm layers, 256-d, with CLS token)."""
+    """Build the fixed prompt encoder for points and boxes (3 layers, 256-d, with CLS token)."""
     geo_pos_enc = create_position_encoding()
 
     def geo_layer() -> TransformerEncoderLayer:
@@ -197,7 +197,7 @@ def create_sam3_model(
 
 
 def create_text_encoder(bpe_path: str) -> VETextEncoder:
-    """Build the 24-layer text encoder (width 1024, projected to 256) using the BPE vocabulary at ``bpe_path``."""
+    """Build the 24-layer text encoder (width 1024, projected to 256) from ``bpe_path``."""
     tokenizer = SimpleTokenizer(bpe_path=bpe_path)
     return VETextEncoder(
         tokenizer=tokenizer, d_model=256, width=1024, heads=16, layers=24
@@ -207,7 +207,7 @@ def create_text_encoder(bpe_path: str) -> VETextEncoder:
 def create_vision_backbone(
     enable_inst_interactivity: bool = False,
 ) -> Sam3DualViTDetNeck:
-    """Build the ViT backbone with its dual neck; ``enable_inst_interactivity`` adds the interactive-predictor feature branch."""
+    """Build the ViT backbone with its dual neck, optionally adding the interactive branch."""
     position_encoding = create_position_encoding(precompute_resolution=1008)
     vit_backbone = create_vit_backbone()
 

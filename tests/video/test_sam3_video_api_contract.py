@@ -1,15 +1,14 @@
 """Video frame stores: ordering, decoding, bounded caching and input checks."""
 
-from pathlib import Path
 import sys
+from pathlib import Path
 from types import ModuleType
-from typing import cast
+from typing import Protocol, cast
 
 import numpy as np
 import pytest
 from numpy.typing import NDArray
 from PIL import Image
-from tests._images import chest_frame as _real_frame
 
 from sam3_mlx import Sam3MlxUnsupportedError
 from sam3_mlx.mlx_runtime import to_numpy
@@ -21,7 +20,7 @@ from sam3_mlx.model.io_utils import (
     load_video_frames,
     sort_frame_paths,
 )
-
+from tests._images import chest_frame as _real_frame
 
 
 def _bounded_cache_state(
@@ -185,6 +184,12 @@ def test_video_file_without_opencv_raises_optional_dependency(
     assert error.value.reason == "optional-dependency"
 
 
+class _FakeCapture(Protocol):
+    seeks: list[int]
+    position: int
+    released: bool
+
+
 def _install_indexed_fake_cv2(
     monkeypatch: pytest.MonkeyPatch,
     decoded: list[NDArray[np.uint8]],
@@ -192,8 +197,8 @@ def _install_indexed_fake_cv2(
     reject_seek_at: int | None = None,
     fail_read_once_at: int | None = None,
     reported_length: float | None = None,
-) -> list[object]:
-    captures: list[object] = []
+) -> list[_FakeCapture]:
+    captures: list[_FakeCapture] = []
 
     class _Capture:
         def __init__(self, path: str) -> None:
@@ -235,13 +240,14 @@ def _install_indexed_fake_cv2(
         assert code == 5
         return frame
 
-    fake_cv2 = ModuleType("cv2")
-    setattr(fake_cv2, "VideoCapture", _Capture)
-    setattr(fake_cv2, "CAP_PROP_FRAME_COUNT", 1)
-    setattr(fake_cv2, "CAP_PROP_POS_FRAMES", 4)
-    setattr(fake_cv2, "COLOR_BGR2RGB", 5)
-    setattr(fake_cv2, "cvtColor", _cvt_color)
-    monkeypatch.setitem(sys.modules, "cv2", fake_cv2)
+    class _FakeCv2(ModuleType):
+        VideoCapture = _Capture
+        CAP_PROP_FRAME_COUNT = 1
+        CAP_PROP_POS_FRAMES = 4
+        COLOR_BGR2RGB = 5
+        cvtColor = staticmethod(_cvt_color)
+
+    monkeypatch.setitem(sys.modules, "cv2", _FakeCv2("cv2"))
     return captures
 
 
@@ -257,7 +263,7 @@ def test_indexed_video_continues_forward_and_seeks_after_jumps(
         for index in (0, 1, 2, 3, 2, 4, 9, 10, 2, 3, 4):
             np.testing.assert_array_equal(to_numpy(frames[index]), decoded[index])
         # Cache hits must not move the decoder, and a jump must reset its position.
-        assert getattr(captures[0], "seeks") == [0, 9, 2]
+        assert captures[0].seeks == [0, 9, 2]
         _, maximum = _bounded_cache_state(frames)
         assert maximum == 2
     finally:
@@ -277,7 +283,7 @@ def test_indexed_video_reseeks_after_a_failed_read(
             frames[1]
         np.testing.assert_array_equal(to_numpy(frames[1]), decoded[1])
         np.testing.assert_array_equal(to_numpy(frames[2]), decoded[2])
-        assert getattr(captures[0], "seeks") == [0, 1]
+        assert captures[0].seeks == [0, 1]
     finally:
         frames.close()
 
@@ -341,7 +347,7 @@ def test_indexed_video_rejects_invalid_reads_without_caching_the_frame(
         cache, _ = _bounded_cache_state(frames)
         assert cache.get(2) is None
         if failure == "seek":
-            assert getattr(captures[0], "position") == 1
+            assert captures[0].position == 1
     finally:
         frames.close()
 
@@ -353,7 +359,7 @@ def test_bad_frame_count_releases_capture(
     captures = _install_indexed_fake_cv2(monkeypatch, [], reported_length=length)
     with pytest.raises(ValueError, match="frames"):
         LazyVideoFileFrames(tmp_path / "video.mp4")
-    assert getattr(captures[0], "released") is True
+    assert captures[0].released is True
 
 
 def test_invalid_frame_cache_does_not_leak_a_capture(
@@ -362,7 +368,7 @@ def test_invalid_frame_cache_does_not_leak_a_capture(
     captures = _install_indexed_fake_cv2(monkeypatch, [np.asarray(_real_frame((4, 3)))])
     with pytest.raises(ValueError, match="positive integer"):
         LazyVideoFileFrames(tmp_path / "video.mp4", cache_size=0)
-    assert all(getattr(capture, "released") for capture in captures)
+    assert all(capture.released for capture in captures)
 
 
 def test_indexed_video_initialization_releases_capture_on_invalid_first_frame(
@@ -375,7 +381,7 @@ def test_indexed_video_initialization_releases_capture_on_invalid_first_frame(
     )
     with pytest.raises(RuntimeError):
         LazyVideoFileFrames(tmp_path / "video.mp4")
-    assert getattr(captures[0], "released") is True
+    assert captures[0].released is True
 
 
 def test_indexed_video_takes_its_size_from_the_first_frame(

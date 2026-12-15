@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from tests._images import chest_frame
-
 from collections.abc import Callable
 from typing import cast
 
@@ -14,6 +12,7 @@ from PIL import Image
 
 import sam3_mlx.model.sam3_video_inference as sam3_video_inference
 from sam3_mlx.model.sam3_video_inference import Sam3VideoInference, VideoInferenceState
+from tests._images import chest_frame
 from tests.api._stubs import StubImageModel
 
 

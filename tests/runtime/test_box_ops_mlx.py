@@ -1,8 +1,8 @@
 import mlx.core as mx
 import numpy as np
 
-from sam3_mlx.model import box_ops
 from sam3_mlx.mlx_runtime import to_numpy
+from sam3_mlx.model import box_ops
 
 
 def test_box_cxcywh_to_xyxy_keeps_batched_shape_and_values() -> None:

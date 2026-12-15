@@ -3,7 +3,8 @@
 """MLX port of SAM 3; public builders are imported lazily on first attribute access."""
 
 from importlib import import_module
-from importlib.metadata import PackageNotFoundError, version as _package_version
+from importlib.metadata import PackageNotFoundError
+from importlib.metadata import version as _package_version
 from typing import TYPE_CHECKING
 
 from sam3_mlx.medmlx import load_model, run

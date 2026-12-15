@@ -2,19 +2,18 @@
 
 from __future__ import annotations
 
-from tests._images import chest_frame
-
 import mlx.core as mx
-from mlx import nn
 import pytest
+from mlx import nn
 
 from sam3_mlx.mlx_runtime import evaluate_boundary
+from sam3_mlx.model.sam3_image_processor import transform
 from sam3_mlx.precision import (
     apply_precision_policy,
     cast_visual_input,
     parse_precision,
 )
-from sam3_mlx.model.sam3_image_processor import transform
+from tests._images import chest_frame
 
 
 def test_parse_precision_accepts_fp32_tf32_and_bf16_only() -> None:

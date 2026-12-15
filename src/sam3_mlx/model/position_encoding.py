@@ -84,7 +84,7 @@ class PositionEmbeddingSine(nn.Module):
                 self.cache[(side, side)] = self._grid(side, side)
 
     def encode_xy(self, x: mx.array, y: mx.array) -> tuple[mx.array, mx.array]:
-        """Encode 1-D ``(N,)`` normalized x and y coordinates; each result is ``(N, num_pos_feats / 2)``."""
+        """Encode 1-D ``(N,)`` normalized x and y coordinates to ``(N, num_pos_feats / 2)``."""
         return (
             sine_encode(x * self.scale, self.num_pos_feats, self.temperature),
             sine_encode(y * self.scale, self.num_pos_feats, self.temperature),

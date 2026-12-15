@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from tests._images import chest_frame
-
 import mlx.core as mx
 import pytest
 from medmlx_core.runtime import require_mlx_runtime
@@ -14,6 +12,7 @@ from sam3_mlx.mlx_runtime import evaluate_boundary
 from sam3_mlx.model.io_utils import VideoFrames
 from sam3_mlx.model.sam3_video_inference import Sam3VideoInference
 from sam3_mlx.model.sam3_video_predictor import Sam3VideoPredictor
+from tests._images import chest_frame
 from tests.api._stubs import FRAME_SIZE, FakeImageProcessor, StubImageModel
 
 
@@ -37,7 +36,9 @@ def _record_cleanup(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     return events
 
 
-@pytest.mark.parametrize(("run_gc_collect", "expected"), [(True, ["collect", "clear"]), (False, [])])
+@pytest.mark.parametrize(
+    ("run_gc_collect", "expected"), [(True, ["collect", "clear"]), (False, [])]
+)
 def test_close_runs_cleanup_only_when_requested(
     monkeypatch: pytest.MonkeyPatch, run_gc_collect: bool, expected: list[str]
 ) -> None:

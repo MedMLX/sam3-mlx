@@ -36,7 +36,7 @@ def interactive_features(
 def interactive_state(
     features: list[mx.array], original_size: tuple[int, int]
 ) -> dict[str, object]:
-    """Wrap features in the parts of a ``Sam3Processor.set_image`` state that ``predict_inst`` reads."""
+    """Wrap features as the ``Sam3Processor.set_image`` state fields ``predict_inst`` reads."""
     height, width = original_size
     return {
         "original_height": height,

@@ -8,7 +8,8 @@ from typing import cast
 
 import mlx.core as mx
 import numpy as np
-from medmlx_core.typing import MetalKernel
+from medmlx_core.resize_2d import interpolate_bilinear
+from medmlx_core.typing import MetalKernel, MlxRuntime
 
 from sam3_mlx.mlx_runtime import evaluate_boundary
 
@@ -54,24 +55,13 @@ def interpolate(input: mx.array, size: tuple[int, int]) -> mx.array:
     Raises:
         ValueError: If both the batch and channel dimensions are empty.
     """
-    out_h, out_w = size
-    if input.size == 0:
-        if input.ndim == 4 and input.shape[0] == 0 and input.shape[1] == 0:
-            raise ValueError(
-                "interpolate does not support tensors with both empty batch "
-                "and channel dimensions."
-            )
-        return mx.zeros((*input.shape[:-2], out_h, out_w), dtype=input.dtype)
-
-    in_h, in_w = int(input.shape[-2]), int(input.shape[-1])
-    iy, wy = upsample_weights_1d(in_h, out_h)
-    ix, wx = upsample_weights_1d(in_w, out_w)
-    rows = (
-        mx.take(input, iy[:, 0], axis=-2) * wy[:, 0, None]
-        + mx.take(input, iy[:, 1], axis=-2) * wy[:, 1, None]
-    )
-    out = mx.take(rows, ix[:, 0], axis=-1) * wx[:, 0] + mx.take(rows, ix[:, 1], axis=-1) * wx[:, 1]
-    return out.astype(input.dtype)
+    if input.ndim == 4 and input.shape[0] == 0 and input.shape[1] == 0:
+        raise ValueError(
+            "interpolate does not support tensors with both empty batch "
+            "and channel dimensions."
+        )
+    out = interpolate_bilinear(input, size, mx=cast(MlxRuntime, mx))
+    return out if out.dtype == input.dtype else out.astype(input.dtype)
 
 
 @lru_cache(maxsize=1)

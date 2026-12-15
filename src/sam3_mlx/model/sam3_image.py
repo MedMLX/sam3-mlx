@@ -24,8 +24,8 @@ from collections.abc import Callable, Mapping
 from typing import Protocol, TypedDict, cast
 
 import mlx.core as mx
-from mlx import nn
 import numpy as np
+from mlx import nn
 
 from sam3_mlx.mlx_runtime import evaluate_boundary
 from sam3_mlx.model.bounded_cache import weak_method

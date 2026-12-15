@@ -6,6 +6,7 @@ from typing import cast, overload
 
 import mlx.core as mx
 import numpy as np
+from medmlx_core.typing import ArrayTree, MlxRuntime
 from numpy.typing import DTypeLike, NDArray
 
 
@@ -33,7 +34,7 @@ def evaluate_boundary(*values: object) -> None:
     """Evaluate MLX arrays or nested array trees at a named runtime boundary."""
 
     if values:
-        getattr(mx, "eval")(*values)
+        cast(MlxRuntime, mx).eval(*cast(tuple[ArrayTree, ...], values))
 
 
 @overload

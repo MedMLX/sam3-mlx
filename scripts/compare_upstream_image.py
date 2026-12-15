@@ -63,15 +63,15 @@ def _run_upstream(source: Path, output: Path) -> None:
     # sam3.model.edt holds a Triton kernel for video tracking and is imported
     # when the package loads. Triton has no macOS build and image grounding never
     # calls it, so the module is replaced before import.
-    edt = types.ModuleType("sam3.model.edt")
-    setattr(edt, "edt_triton", None)
-    sys.modules["sam3.model.edt"] = edt
-    sys.path.insert(0, str(source))
-    from torch.overrides import TorchFunctionMode
+    class _EdtStub(types.ModuleType):
+        edt_triton: None = None
 
+    sys.modules["sam3.model.edt"] = _EdtStub("sam3.model.edt")
+    sys.path.insert(0, str(source))
     import sam3.model.vitdet as upstream_vitdet
     from sam3 import build_sam3_image_model
     from sam3.model.sam3_image_processor import Sam3Processor
+    from torch.overrides import TorchFunctionMode
 
     # Upstream's ViT MLP always runs fc1 + GELU through a BF16 fused CUDA op
     # (sam3.perflib.fused.addmm_act); Meta's examples run the whole model under
@@ -80,7 +80,7 @@ def _run_upstream(source: Path, output: Path) -> None:
     def _fp32_addmm_act(activation, linear, mat1):
         return activation()(linear(mat1))
 
-    setattr(upstream_vitdet, "addmm_act", _fp32_addmm_act)
+    upstream_vitdet.addmm_act = _fp32_addmm_act
 
     class _CpuForCuda(TorchFunctionMode):
         """Keep upstream on the CPU: map ``device="cuda"`` there and skip pinning.
@@ -196,7 +196,10 @@ def _compare(mlx: dict[str, np.ndarray], upstream: dict[str, np.ndarray]) -> boo
         ]
         mlx_masks, upstream_masks = pair("masks")
         active = scores[1] > 0.1
-        raw_ious = [_iou(a > 0, b > 0) for a, b in zip(mlx_masks[active], upstream_masks[active])]
+        raw_ious = [
+            _iou(a > 0, b > 0)
+            for a, b in zip(mlx_masks[active], upstream_masks[active], strict=True)
+        ]
         print(
             f"{name} ({prompt!r}): raw max|Δscore| {np.abs(scores[0] - scores[1]).max():.2e}, "
             f"max|Δbox| {np.abs(np.subtract(*pair('boxes'))).max():.2e}, "

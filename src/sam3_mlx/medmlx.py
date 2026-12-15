@@ -8,6 +8,7 @@ tracking across frames.
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -31,15 +32,26 @@ from sam3_mlx.model.prompt_state import PointInput, PointLabels, ProcessorState,
 from sam3_mlx.precision import PrecisionPolicy, check_matmul_precision, request_matmul_precision
 from sam3_mlx.resolutions import DEFAULT_IMAGE_RESOLUTION
 from sam3_mlx.runner_inputs import (
-    ImageRequest, ModelOptions, PromptMode, model_options, refinement_request, validate_arguments,
+    ImageRequest,
+    ModelOptions,
+    PromptMode,
+    model_options,
+    refinement_request,
+    validate_arguments,
 )
 from sam3_mlx.runner_outputs import (
     MASKS_NAME as MASKS_NAME,
+)
+from sam3_mlx.runner_outputs import (
     PREDICTION_NAME as PREDICTION_NAME,
+)
+from sam3_mlx.runner_outputs import (
     JsonValue,
-    RunResult as RunResult,
     output_paths,
     write_prediction,
+)
+from sam3_mlx.runner_outputs import (
+    RunResult as RunResult,
 )
 
 if TYPE_CHECKING:
@@ -160,9 +172,9 @@ class _ImageCache:
         self, image: Image.Image, resolution: int, previous: _Selection | None,
     ) -> _ImageCache:
         """Match decoded RGB pixels, including when a file changes in place."""
-        # Limit the size of the exact input retained alongside the pyramid.
+        # Hash the decoded pixels instead of retaining up to 64 MiB of raw bytes in RAM.
         key = None if image.width * image.height * 3 > 64 << 20 else (
-            resolution, image.size, image.tobytes(),
+            resolution, image.size, hashlib.sha256(image.tobytes()).digest(),
         )
         if previous is not None and key != previous.key:
             raise InvalidInputError("The image changed. Start a new selection with run().")
@@ -391,7 +403,9 @@ def _load(options: ModelOptions) -> _Loaded:
         checkpoint = weights_file("sam3", directory, "model.safetensors")
         try:
             model = _build_image_model(
-                checkpoint_path=checkpoint, precision=options.precision, interactive_checkpoint=head,
+                checkpoint_path=checkpoint,
+                precision=options.precision,
+                interactive_checkpoint=head,
             )
         except (OSError, ValueError, RuntimeError, KeyError) as error:
             raise AssetNotReadyError(
@@ -443,9 +457,10 @@ class Sam3Model:
             case = validate_arguments(
                 image_path=image_path, video_path=video_path, output_dir=output_dir,
                 overwrite=overwrite, prompt=prompt, box_cxcywh_normalized=box_cxcywh_normalized,
-                box_label=box_label, point_xy_normalized=point_xy_normalized, point_label=point_label,
-                confidence_threshold=confidence_threshold, resolution=resolution, frame_index=frame_index,
-                mode=options.mode, precision=options.precision, save_union_mask=save_union_mask,
+                box_label=box_label, point_xy_normalized=point_xy_normalized,
+                point_label=point_label, confidence_threshold=confidence_threshold,
+                resolution=resolution, frame_index=frame_index, mode=options.mode,
+                precision=options.precision, save_union_mask=save_union_mask,
             )
             return _run_case(case, self._loaded, self._cache)
 
@@ -474,7 +489,8 @@ class Sam3Model:
             previous = self._cache.selection
             if previous is None:
                 raise RuntimeError(
-                    "Call run() in interactive mode on an image up to 64 MiB decoded before refine()."
+                    "Call run() in interactive mode on an image up to 64 MiB decoded "
+                    "before refine()."
                 )
             case = refinement_request(
                 previous.case, point_xy_normalized=point_xy_normalized, point_label=point_label,
@@ -525,7 +541,9 @@ def _run_case(
     paths = output_paths(case, source)
     session = cache
     with measure_stage("preprocessing"):
-        image, frame_sources = _load_input_image(source, video=video, frame_index=case.frame_index or 0)
+        image, frame_sources = _load_input_image(
+            source, video=video, frame_index=case.frame_index or 0
+        )
         if frame_sources:
             output_paths(case, source, frame_sources)
         cache = _ImageCache() if cache is None else cache.for_image(

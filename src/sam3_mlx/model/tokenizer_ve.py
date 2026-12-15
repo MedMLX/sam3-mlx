@@ -15,11 +15,11 @@ import os
 from functools import lru_cache
 
 import ftfy
-import regex as re
 import mlx.core as mx
+import regex as re
 
 
-@lru_cache()
+@lru_cache
 def bytes_to_unicode() -> dict[int, str]:
     """Return a dict mapping each UTF-8 byte value to a printable unicode character.
 
@@ -39,7 +39,7 @@ def bytes_to_unicode() -> dict[int, str]:
             cs.append(2**8 + n)
             n += 1
     cs = [chr(n) for n in cs]
-    return dict(zip(bs, cs))
+    return dict(zip(bs, cs, strict=True))
 
 
 def get_pairs(word: tuple[str, ...]) -> set[tuple[str, str]]:
@@ -81,9 +81,8 @@ class SimpleTokenizer:
     def __init__(self, bpe_path: str | os.PathLike[str]) -> None:
         """Load the gzipped merge table and build the byte, vocab and regex tables."""
         self.byte_encoder = bytes_to_unicode()
-        with open(bpe_path, "rb") as fh:
-            bpe_bytes = io.BytesIO(fh.read())
-            merge_lines = gzip.open(bpe_bytes).read().decode("utf-8").split("\n")
+        with open(bpe_path, "rb") as fh, gzip.open(io.BytesIO(fh.read())) as gz:
+            merge_lines = gz.read().decode("utf-8").split("\n")
         merge_lines = merge_lines[1 : 49152 - 256 - 2 + 1]
         merges = [tuple(merge.split()) for merge in merge_lines]
         vocab = list(bytes_to_unicode().values())
@@ -92,9 +91,9 @@ class SimpleTokenizer:
             vocab.append("".join(merge))
         special_tokens = ["<start_of_text>", "<end_of_text>"]
         vocab.extend(special_tokens)
-        self.encoder: dict[str, int] = dict(zip(vocab, range(len(vocab))))
+        self.encoder: dict[str, int] = dict(zip(vocab, range(len(vocab)), strict=True))
         self.bpe_ranks: dict[tuple[str, ...], int] = dict(
-            zip(merges, range(len(merges)))
+            zip(merges, range(len(merges)), strict=True)
         )
         self.cache: dict[str, str] = {t: t for t in special_tokens}
         special = "|".join(special_tokens)
@@ -113,7 +112,7 @@ class SimpleTokenizer:
         """
         if token in self.cache:
             return self.cache[token]
-        word = tuple(token[:-1]) + (token[-1] + "</w>",)
+        word = (*tuple(token[:-1]), token[-1] + "</w>")
         pairs = get_pairs(word)
         if not pairs:
             return token + "</w>"
@@ -169,7 +168,7 @@ class SimpleTokenizer:
         """
         rows: list[list[int]] = []
         for text in texts:
-            tokens = [self.sot_token_id] + self.encode(text) + [self.eot_token_id]
+            tokens = [self.sot_token_id, *self.encode(text), self.eot_token_id]
             if len(tokens) > context_length:
                 tokens = tokens[:context_length]
                 tokens[-1] = self.eot_token_id

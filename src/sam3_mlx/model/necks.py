@@ -9,7 +9,6 @@ channels-last); the neck returns NCHW levels.
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from typing import TypeAlias
 
 import mlx.core as mx
 from mlx import nn
@@ -19,8 +18,7 @@ from sam3_mlx.model.position_encoding import PositionEmbeddingSine
 from sam3_mlx.model.vitdet import ViT
 from sam3_mlx.precision_layers import AutocastConvTranspose2d
 
-
-NeckOutput: TypeAlias = tuple[
+type NeckOutput = tuple[
     list[mx.array],
     list[mx.array],
     list[mx.array] | None,
@@ -41,7 +39,9 @@ def _upsample_2x(layer: nn.ConvTranspose2d, x: mx.array) -> mx.array:
     batch, height, width = x.shape[:3]
     y = mx.reshape(x, (-1, in_channels)) @ mx.reshape(weight, (-1, in_channels)).T
     y = mx.reshape(y, (batch, height, width, out_channels, kh, kw))
-    y = mx.reshape(mx.transpose(y, (0, 1, 4, 2, 5, 3)), (batch, height * kh, width * kw, out_channels))
+    y = mx.reshape(
+        mx.transpose(y, (0, 1, 4, 2, 5, 3)), (batch, height * kh, width * kw, out_channels)
+    )
     return y + layer.bias
 
 
@@ -107,7 +107,7 @@ class Scale1FN(nn.Module):
 
 
 class Scale0_5FN(nn.Module):
-    """Scale head with 2x max-pool downsampling (NHWC ``(B, H, W, C)`` to ``(B, H/2, W/2, d_model)``)."""
+    """Scale head with 2x max-pool downsampling (NHWC ``(B, H, W, C)`` to ``(B, H/2, W/2)``)."""
 
     def __init__(self, in_channels: int, d_model: int) -> None:
         """Configure pooled half-resolution pyramid projection layers."""
@@ -124,7 +124,7 @@ class Scale0_5FN(nn.Module):
         return self.conv_3x3(self.conv_1x1(x))
 
 
-ScaleHead: TypeAlias = Scale4FN | Scale2FN | Scale1FN | Scale0_5FN
+type ScaleHead = Scale4FN | Scale2FN | Scale1FN | Scale0_5FN
 _SCALE_HEADS: dict[float, type[ScaleHead]] = {
     4.0: Scale4FN,
     2.0: Scale2FN,

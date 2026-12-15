@@ -21,7 +21,7 @@ from sam3_mlx.model.model_misc import MultiheadAttention, relu
 
 
 class EncoderFusionOutput(TypedDict):
-    """Output of ``TransformerEncoderFusion``: ``memory`` and its ``pos_embed``, both ``(B, H*W, C)``."""
+    """Output of ``TransformerEncoderFusion``: ``memory`` and ``pos_embed`` ``(B, H*W, C)``."""
 
     memory: mx.array
     pos_embed: mx.array

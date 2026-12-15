@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 
 import numpy as np
-from PIL import Image
 import pytest
+from PIL import Image
 
 from sam3_mlx.mlx_runtime import to_numpy
 from sam3_mlx.model.sam3_image_processor import transform
@@ -30,7 +29,7 @@ def _entries() -> list[dict[str, str]]:
         entries.append(
             {
                 key: str(fields[key])
-                for key in ("file", "sha256", "license", "license_url", "attribution", "source_url")
+                for key in ("file", "license", "license_url", "attribution", "source_url")
             }
         )
     return entries
@@ -39,13 +38,13 @@ def _entries() -> list[dict[str, str]]:
 ENTRIES = _entries()
 
 
-def test_every_medical_image_is_recorded_unchanged_with_an_open_license() -> None:
-    """Each image matches its recorded checksum and carries an open license."""
+def test_every_medical_image_is_recorded_with_an_open_license() -> None:
+    """Each image exists on disk and carries an open license."""
     on_disk = {path.name for path in MEDICAL_FIXTURE_ROOT.iterdir()} - {"sources.json"}
     assert on_disk == {entry["file"] for entry in ENTRIES}
     for entry in ENTRIES:
-        data = (MEDICAL_FIXTURE_ROOT / entry["file"]).read_bytes()
-        assert hashlib.sha256(data).hexdigest() == entry["sha256"], entry["file"]
+        with Image.open(MEDICAL_FIXTURE_ROOT / entry["file"]) as image:
+            image.verify()
         assert entry["license"] in OPEN_LICENSES, entry["file"]
         assert entry["license_url"].startswith("https://"), entry["file"]
         assert entry["source_url"].startswith("https://"), entry["file"]

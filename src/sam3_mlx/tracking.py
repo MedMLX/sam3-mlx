@@ -230,7 +230,9 @@ def _check_count(name: str, value: object) -> int:
     return value
 
 
-def _as_detections(boxes_xyxy: npt.ArrayLike, scores: npt.ArrayLike) -> tuple[FloatArray, FloatArray]:
+def _as_detections(
+    boxes_xyxy: npt.ArrayLike, scores: npt.ArrayLike
+) -> tuple[FloatArray, FloatArray]:
     """Validate one frame's ``(N, 4)`` boxes and ``(N,)`` scores as float64 arrays."""
     boxes = np.asarray(boxes_xyxy, dtype=np.float64)
     if boxes.size == 0:
@@ -384,7 +386,9 @@ class ByteTracker:
             np.stack([track.covariance for track in matched]),
             _xyxy_to_cxcywh(boxes[indices]),
         )
-        for track, mean, covariance, index in zip(matched, means, covariances, indices, strict=True):
+        for track, mean, covariance, index in zip(
+            matched, means, covariances, indices, strict=True
+        ):
             track.mean, track.covariance = mean, covariance
             track.frame_id = self.frame_id
             track.tracklet_len += 1

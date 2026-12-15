@@ -6,7 +6,6 @@ from sam3_mlx.mlx_runtime import to_numpy
 from sam3_mlx.model.sam1_task_predictor import postprocess_masks
 from tests._interactive_fixtures import interactive_features, interactive_predictor
 
-
 _POINT = np.array([[8.0, 6.0]])
 
 

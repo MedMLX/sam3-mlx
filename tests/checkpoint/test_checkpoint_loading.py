@@ -3,9 +3,9 @@
 from pathlib import Path
 from typing import cast
 
+import mlx.core as mx
 import numpy as np
 import pytest
-import mlx.core as mx
 from mlx import nn
 from numpy.typing import NDArray
 
@@ -17,12 +17,12 @@ from sam3_mlx.checkpoint_loading import (
     read_interactive_checkpoint,
 )
 from sam3_mlx.checkpoint_mapping import flatten_model_parameters
+from sam3_mlx.mlx_runtime import to_numpy
 from sam3_mlx.model.geometry_encoders import SequenceGeometryEncoder
 from sam3_mlx.model.maskformer_segmentation import UniversalSegmentationHead
 from sam3_mlx.model.model_misc import DotProductScoring, TransformerWrapper
 from sam3_mlx.model.sam3_image import Sam3Image
 from sam3_mlx.model.vl_combiner import SAM3VLBackbone
-from sam3_mlx.mlx_runtime import to_numpy
 from tests._mlx_runtime import save_safetensors
 
 

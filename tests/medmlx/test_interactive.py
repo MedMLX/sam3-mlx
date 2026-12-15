@@ -70,8 +70,12 @@ def test_interactive_runner_matches_pixel_prompts_and_strict_threshold(tmp_path:
     )
     del model, state
 
-    with load_model(mode="interactive", weights_path=weights, interactive_weights_path=head) as session:
-        for index, (masks, scores) in enumerate(((click_masks, click_scores), (box_masks, box_scores))):
+    with load_model(
+        mode="interactive", weights_path=weights, interactive_weights_path=head
+    ) as session:
+        for index, (masks, scores) in enumerate(
+            ((click_masks, click_scores), (box_masks, box_scores))
+        ):
             result = session.run(
                 image_path=image, output_dir=tmp_path / str(index), confidence_threshold=0.0,
                 point_xy_normalized=[0.25, 0.5] if index == 0 else None,
@@ -153,7 +157,9 @@ def test_refine_reuses_only_the_last_published_mask_for_unchanged_pixels(
     out = tmp_path / "refined"
     linked = tmp_path / "selected.jpg"
     linked.symlink_to(image)
-    with load_model(mode="interactive", weights_path=weights, interactive_weights_path=head) as session:
+    with load_model(
+        mode="interactive", weights_path=weights, interactive_weights_path=head
+    ) as session:
         with pytest.raises(RuntimeError, match="interactive"):
             session.refine(output_dir=out, point_xy_normalized=[0.3, 0.5])
         first = session.run(
@@ -197,6 +203,8 @@ def test_refine_reuses_only_the_last_published_mask_for_unchanged_pixels(
             point_xy_normalized=clicks[0].tolist(), confidence_threshold=0.0,
         )
         assert new["details"] == first["details"]
-        np.testing.assert_array_equal(np.load(new["outputs"]["mask"]), np.load(first["outputs"]["mask"]))
+        np.testing.assert_array_equal(
+            np.load(new["outputs"]["mask"]), np.load(first["outputs"]["mask"])
+        )
     with pytest.raises(RuntimeError, match="closed"):
         session.refine(output_dir=out, point_xy_normalized=[0.1, 0.1])

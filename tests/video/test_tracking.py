@@ -27,7 +27,9 @@ def _labels(assignment: TrackAssignment, frame: list[Detection]) -> dict[str, in
     }
 
 
-def _run(tracker: ByteTracker, frames: list[list[Detection]], seed: int = 0) -> list[dict[str, int]]:
+def _run(
+    tracker: ByteTracker, frames: list[list[Detection]], seed: int = 0
+) -> list[dict[str, int]]:
     """Feed each frame's detections in a shuffled order; return ``{label: id}`` per frame."""
     rng = np.random.default_rng(seed)
     results: list[dict[str, int]] = []
@@ -220,7 +222,7 @@ def test_video_tracker_continues_consecutive_frames_and_restarts_after_a_jump() 
     tracker = VideoTracker()
     assert _video_ids(tracker, [4, 5, 6, 7], reverse=False) == [[0, 1]] * 4
     # The next chunk continues the run: the third object (seen since frame 6) is confirmed.
-    assert _video_ids(tracker, [8, 9], reverse=False) == [[0, 1]] + [[0, 1, 2]]
+    assert _video_ids(tracker, [8, 9], reverse=False) == [[0, 1], [0, 1, 2]]
     # A jump starts a new run whose first-frame tracks are confirmed at once, from id 0.
     assert _video_ids(tracker, [15], reverse=False) == [[0, 1, 2]]
     assert _video_ids(tracker, [3], reverse=False) == [[0, 1]]
@@ -260,7 +262,12 @@ def test_batched_kalman_filter_matches_the_textbook_filter() -> None:
 
     rng = np.random.default_rng(3)
     measurements = np.column_stack(
-        [rng.uniform(50, 500, 5), rng.uniform(50, 500, 5), rng.uniform(10, 80, 5), rng.uniform(10, 80, 5)]
+        [
+            rng.uniform(50, 500, 5),
+            rng.uniform(50, 500, 5),
+            rng.uniform(10, 80, 5),
+            rng.uniform(10, 80, 5),
+        ]
     )
     means, covariances = private("_initiate")(measurements)
     means, covariances = private("_predict")(means, covariances)
@@ -282,10 +289,17 @@ def test_batched_kalman_filter_matches_the_textbook_filter() -> None:
         np.testing.assert_allclose(means[k], mean, rtol=1e-12)
         np.testing.assert_allclose(covariances[k], covariance, rtol=1e-12)
         noise = np.diag(np.square([p * mean[2], p * mean[3], p * mean[2], p * mean[3]]))
-        gain = covariance @ observation.T @ np.linalg.inv(observation @ covariance @ observation.T + noise)
+        gain = (
+            covariance
+            @ observation.T
+            @ np.linalg.inv(observation @ covariance @ observation.T + noise)
+        )
         np.testing.assert_allclose(
             updated_means[k], mean + gain @ (observed[k] - observation @ mean), rtol=1e-10
         )
         np.testing.assert_allclose(
-            updated_covariances[k], (np.eye(8) - gain @ observation) @ covariance, rtol=1e-9, atol=1e-12
+            updated_covariances[k],
+            (np.eye(8) - gain @ observation) @ covariance,
+            rtol=1e-9,
+            atol=1e-12,
         )

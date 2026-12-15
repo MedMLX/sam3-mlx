@@ -201,13 +201,17 @@ wheels = [
 [[package]]
 name = "medmlx-core"
 version = "0.3.7"
-source = { git = "https://github.com/MedMLX/medmlx.git?subdirectory=packages%2Fcore&rev=7dca9b66925591a77c208b38c28d725726283498#7dca9b66925591a77c208b38c28d725726283498" }
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "httpx" },
     { name = "huggingface-hub" },
     { name = "mlx" },
     { name = "numpy" },
     { name = "packaging" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/df/6a/a03ca2efe5fb6ee30f69a4fbc0d48ba4451e98be826155cc61341217fef7/medmlx_core-0.3.7.tar.gz", hash = "sha256:4abfd7d630e7ac1181c9bb83faa854ce5b9447b690c774dd9f359eed822f8ae3", size = 179725, upload-time = "2026-12-15T03:25:04.189Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/13/ed/5a1ea59a24e2ce883cd043a1b0f55406d79f524c34e73ac653be2b8628b4/medmlx_core-0.3.7-py3-none-any.whl", hash = "sha256:80a3752046c70bb2093f7325d580d45d65c6ff49d571d508aa69c8e14d24119e", size = 207628, upload-time = "2026-12-15T03:25:03.161Z" },
 ]
 
 [[package]]
@@ -448,7 +452,7 @@ dev = [
 requires-dist = [
     { name = "ftfy", specifier = ">=6.3.1" },
     { name = "huggingface-hub", specifier = ">=1.1.6" },
-    { name = "medmlx-core", git = "https://github.com/MedMLX/medmlx.git?subdirectory=packages%2Fcore&rev=7dca9b66925591a77c208b38c28d725726283498" },
+    { name = "medmlx-core", specifier = ">=0.3.7,<0.4" },
     { name = "mlx", marker = "platform_machine == 'arm64' and sys_platform == 'darwin'", specifier = "==0.32.5" },
     { name = "numpy", specifier = ">=2.3.5" },
     { name = "opencv-python-headless", marker = "extra == 'video'", specifier = ">=4.10.0" },

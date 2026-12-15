@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-import numpy as np
 import mlx.core as mx
+import numpy as np
 import pytest
 
 from sam3_mlx.mlx_runtime import to_numpy

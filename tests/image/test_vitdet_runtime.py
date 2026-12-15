@@ -9,38 +9,11 @@ from sam3_mlx.model.vitdet import (
     Attention,
     Mlp,
     ViT,
-    apply_rotary_enc,
-    compute_axial_cis,
     get_abs_pos,
     window_partition,
     window_unpartition,
 )
 from sam3_mlx.precision import apply_precision_policy
-
-
-@pytest.mark.skipif(not mx.metal.is_available(), reason="requires Metal")
-@pytest.mark.parametrize("dtype", (mx.float32, mx.bfloat16))
-@pytest.mark.parametrize("strided_channels", (False, True))
-def test_rotary_metal_matches_complex_reference(
-    dtype: mx.Dtype, strided_channels: bool,
-) -> None:
-    from sam3_mlx.model.rotary_metal import rotary_qk
-
-    # A packed QKV projection supplies non-contiguous batch/head/token strides.
-    width = 16 if strided_channels else 8
-    packed = mx.reshape(mx.sin(mx.arange(2 * 6 * 3 * 3 * width)), (2, 6, 3, 3, width))
-    qkv = mx.transpose(packed.astype(dtype), (2, 0, 3, 1, 4))
-    q, k = qkv[0], qkv[1]
-    if strided_channels:
-        q, k = q[..., ::2], k[..., ::2]
-    freqs = compute_axial_cis(8, 3, 2)
-    expected = apply_rotary_enc(q, k, freqs)
-    actual = rotary_qk(q, k, freqs)
-    for reference, result in zip(expected, actual, strict=True):
-        assert result.shape == reference.shape and result.dtype == dtype
-        np.testing.assert_array_equal(
-            to_numpy(result.astype(mx.float32)), to_numpy(reference.astype(mx.float32))
-        )
 
 
 @pytest.mark.skipif(not mx.metal.is_available(), reason="requires Metal")

@@ -4,8 +4,8 @@ import math
 
 import mlx.core as mx
 import numpy as np
-from numpy.typing import NDArray
 import pytest
+from numpy.typing import NDArray
 
 from sam3_mlx.mlx_runtime import mlx_array, to_numpy
 from sam3_mlx.model.model_misc import MultiheadAttention

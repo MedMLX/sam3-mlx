@@ -6,7 +6,7 @@ import os
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TypeAlias, cast
+from typing import Protocol, cast
 
 import mlx.core as mx
 from mlx import nn
@@ -17,7 +17,11 @@ from sam3_mlx.checkpoint_mapping import (
     normalize_sam3_image_weights,
 )
 
-PathLikeStr: TypeAlias = str | os.PathLike[str]
+type PathLikeStr = str | os.PathLike[str]
+
+
+class _CheckpointModel(Protocol):
+    checkpoint_load_report: Sam3CheckpointLoadReport
 
 _INTERACTIVE_PREFIX = "inst_interactive_predictor."
 # The image checkpoint also stores the interactive neck, which the default build omits.
@@ -142,7 +146,7 @@ def _validate_image_coverage(report: Sam3CheckpointLoadReport, label: str) -> No
 
 def _load_safetensors(path: Path) -> NormalizedWeights:
     """Read the flat tensor mapping of a ``.safetensors`` checkpoint."""
-    if path.suffix != ".safetensors":
+    if path.suffix.lower() != ".safetensors":
         raise ValueError(f"SAM checkpoints must be .safetensors files: {path}")
     return cast(NormalizedWeights, mx.load(str(path)))
 
@@ -234,5 +238,5 @@ def load_image_checkpoint(
     elif not report.loaded:
         raise ValueError(f"SAM3 checkpoint did not load any weights: {label}.")
     model.load_weights([(key, weights[key]) for key in report.loaded], strict=False)
-    setattr(model, "checkpoint_load_report", report)
+    cast(_CheckpointModel, model).checkpoint_load_report = report
     return report

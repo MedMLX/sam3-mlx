@@ -100,7 +100,7 @@ class TransformerDecoderLayer(nn.Module):
 
 
 class TransformerDecoder(nn.Module):
-    """Detector decoder with iterative box refinement, a log box relative-position bias and a presence token.
+    """Detector decoder with iterative box refinement, box position bias and a presence token.
 
     Boxes are normalized (cx, cy, w, h) in [0, 1]. Each layer refines the boxes
     with ``bbox_embed`` applied to its normalized output; the presence token

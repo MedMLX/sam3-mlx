@@ -2,19 +2,17 @@
 
 from __future__ import annotations
 
-from tests._images import chest_frame
-
 import json
 import subprocess
 import sys
 import warnings
+from collections.abc import Callable, Iterator
 from importlib.metadata import entry_points
 from pathlib import Path
-from collections.abc import Callable, Iterator
 from typing import TYPE_CHECKING, TypedDict, cast
 
-import numpy as np
 import medmlx_core.weights as core_weights
+import numpy as np
 import pytest
 from medmlx_core.errors import (
     AssetNotReadyError,
@@ -28,6 +26,7 @@ from medmlx_core.timing import collect_stages
 from PIL import Image
 
 from sam3_mlx import medmlx
+from tests._images import chest_frame
 from tests._paths import MEDICAL_FIXTURE_ROOT
 
 if TYPE_CHECKING:
@@ -665,7 +664,9 @@ def test_video_frame_matches_the_same_image_on_the_seeded_model(
         "resolution": 336,
     }
     run = cast("Callable[..., medmlx.RunResult]", medmlx.run)
-    image_result = run(image_path=str(tmp_path / "scan.png"), output_dir=str(tmp_path / "a"), **prompts)
+    image_result = run(
+        image_path=str(tmp_path / "scan.png"), output_dir=str(tmp_path / "a"), **prompts
+    )
     video_result = run(video_path=str(frames), output_dir=str(tmp_path / "b"), **prompts)
 
     def outputs(result: medmlx.RunResult) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -750,7 +751,13 @@ def _high_bit_depth_png(path: Path) -> None:
 
 @pytest.mark.parametrize(
     "case",
-    ["frame-out-of-range", "unreadable-frame", "high-bit-depth-frame", "high-bit-depth-image", "no-images"],
+    [
+        "frame-out-of-range",
+        "unreadable-frame",
+        "high-bit-depth-frame",
+        "high-bit-depth-image",
+        "no-images",
+    ],
 )
 def test_bad_inputs_are_input_errors_before_the_model_loads(
     tmp_path: Path, output_dir: str, monkeypatch: pytest.MonkeyPatch, case: str

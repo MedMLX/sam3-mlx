@@ -9,22 +9,26 @@ linear layers are channels-last.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
 import math
+from collections.abc import Sequence
+from typing import cast
 
 import mlx.core as mx
-from mlx import nn
 from medmlx_core.attention_windows import (
     window_partition as window_partition,
+)
+from medmlx_core.attention_windows import (
     window_unpartition as window_unpartition,
 )
+from medmlx_core.rope_2d import rotary_qk
+from medmlx_core.typing import MlxRuntime
+from mlx import nn
 
-from sam3_mlx.resolutions import window_layout_is_exact
-from sam3_mlx.precision_layers import attention, gelu_tanh
 from sam3_mlx.mlx_runtime import evaluate_boundary
 from sam3_mlx.model.bounded_cache import BoundedLRUCache
 from sam3_mlx.model.model_misc import Mlp as _Mlp
-from sam3_mlx.model.rotary_metal import rotary_qk
+from sam3_mlx.precision_layers import attention, gelu_tanh
+from sam3_mlx.resolutions import window_layout_is_exact
 
 _DEFAULT_ROPE_CACHE_SIZE = 8
 
@@ -222,7 +226,7 @@ class Attention(nn.Module):
             return q, k
         freqs_cis = self._rope_freqs(spatial_size)
         if not self.training and mx.metal.is_available() and mx.default_device().type == mx.gpu:
-            return rotary_qk(q, k, freqs_cis)
+            return rotary_qk(q, k, freqs_cis, mx=cast(MlxRuntime, mx))
         return apply_rotary_enc(q, k, freqs_cis=freqs_cis)
 
     def __call__(self, x: mx.array) -> mx.array:

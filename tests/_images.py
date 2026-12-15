@@ -12,7 +12,11 @@ def chest_frame(
 ) -> Image.Image:
     """Crop and resize the radiograph, optionally marking one pixel for frame stubs."""
     with Image.open(MEDICAL_FIXTURE_ROOT / "chest_xray.jpg") as source:
-        frame = source.convert("RGB").crop((offset, offset, offset + 200, offset + 200)).resize(size)
+        frame = (
+            source.convert("RGB")
+            .crop((offset, offset, offset + 200, offset + 200))
+            .resize(size)
+        )
     if marker is not None:
         frame.putpixel((0, 0), (marker, 0, 0))
     return frame

@@ -13,7 +13,9 @@ from medmlx_core.runtime import import_mlx
 from medmlx_core.weights import weights_dir
 
 from sam3_mlx.checkpoint_loading import (
-    PathLikeStr, load_image_checkpoint, read_interactive_checkpoint,
+    PathLikeStr,
+    load_image_checkpoint,
+    read_interactive_checkpoint,
 )
 from sam3_mlx.checkpoint_mapping import flatten_model_parameters
 from sam3_mlx.mlx_runtime import evaluate_boundary
@@ -23,12 +25,19 @@ from sam3_mlx.model.sam3_image import Sam3Image
 from sam3_mlx.model.sam3_image_processor import ProcessorModel
 from sam3_mlx.model.sam3_video_inference import Sam3VideoInference
 from sam3_mlx.model_components import (
-    create_dot_product_scoring, create_geometry_encoder, create_sam3_model,
-    create_sam3_transformer, create_segmentation_head, create_text_encoder,
-    create_vision_backbone, create_vl_backbone,
+    create_dot_product_scoring,
+    create_geometry_encoder,
+    create_sam3_model,
+    create_sam3_transformer,
+    create_segmentation_head,
+    create_text_encoder,
+    create_vision_backbone,
+    create_vl_backbone,
 )
 from sam3_mlx.precision import (
-    apply_precision_policy, check_matmul_precision, parse_precision,
+    apply_precision_policy,
+    check_matmul_precision,
+    parse_precision,
     request_matmul_precision,
 )
 
@@ -301,9 +310,9 @@ def build_sam3_video_model(
     from ``checkpoint_path``, ``load_from_HF``, ``bpe_path`` and
     ``strict_state_dict_loading`` (its ``strict_checkpoint_loading``). A supplied
     ``image_model`` is used as given, and ``precision`` (passed to
-    ``build_sam3_image_model``) applies only when the image model is built here. ``resolution`` is the square model input
-    size, ``confidence_threshold`` the default score threshold,
-    and ``frame_feature_cache_size`` bounds the frame encodings
+    ``build_sam3_image_model``) applies only when the image model is built here.
+    ``resolution`` is the square model input size, ``confidence_threshold`` the default score
+    threshold, and ``frame_feature_cache_size`` bounds the frame encodings kept per session.
     kept per session. By default the eager FP32 detector keeps 24 trunk outputs.
     Other models keep four full image encodings.
     ``frame_feature_cache_bytes`` limits their retained array

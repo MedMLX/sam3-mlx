@@ -2,30 +2,32 @@
 
 from __future__ import annotations
 
-
 from collections.abc import Callable
 from typing import cast
 
-from hypothesis import example, given, settings, strategies as st
 import numpy as np
 import numpy.typing as npt
+from hypothesis import example, given, settings
+from hypothesis import strategies as st
 from PIL import Image
 
-from tests._resize_reference import official_resize
-from tests._paths import MEDICAL_FIXTURE_ROOT
-from sam3_mlx.mlx_runtime import to_numpy
 import sam3_mlx.model.sam3_image_processor as image_processor
+from sam3_mlx.mlx_runtime import to_numpy
 from sam3_mlx.model.sam3_image_processor import transform
+from tests._paths import MEDICAL_FIXTURE_ROOT
+from tests._resize_reference import official_resize
 
 _resize_weights_1d = cast(
     Callable[[int, int], tuple[npt.NDArray[np.int64], npt.NDArray[np.float32]]],
-    getattr(image_processor, "_resize_weights_1d"),
+    vars(image_processor)["_resize_weights_1d"],
 )
 
 
 def transform_bytes(pixels: npt.NDArray[np.uint8], resolution: int) -> npt.NDArray[np.uint8]:
     """Recover the rounded RGB levels from the public normalized transform."""
-    normalized = to_numpy(transform(Image.fromarray(pixels), resolution=resolution), dtype=np.float32)
+    normalized = to_numpy(
+        transform(Image.fromarray(pixels), resolution=resolution), dtype=np.float32
+    )
     return np.rint((normalized.transpose(1, 2, 0) + 1.0) * 127.5).astype(np.uint8)
 
 

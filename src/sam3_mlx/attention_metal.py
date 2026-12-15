@@ -8,13 +8,12 @@ simdgroup 8x8 FP32 matrix products and FP32 accumulation throughout.
 
 from __future__ import annotations
 
-from functools import lru_cache
 import math
+from functools import lru_cache
 from typing import cast
 
 import mlx.core as mx
 from medmlx_core.typing import MetalKernel
-
 
 # Each threadgroup owns SIMDGROUPS * 8 query rows of one (batch, head) and walks
 # the keys in blocks of BLOCK_KEYS staged in threadgroup memory. A simdgroup

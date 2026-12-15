@@ -162,7 +162,7 @@ The session used `track=True`, prompted with `"liver"` at frame 10, and
 propagated in both directions. We used the pinned `mlx-community/sam3-image`
 weights at 1008 px in FP32 on an M1 Max (32-core GPU, 64 GB, macOS 27.2.1).
 
-Perfkit interleaved four variants over six counted rounds. Each worker loaded
+Paired runs interleaved four variants over six counted rounds. Each worker loaded
 the model before timing two fresh sessions from open through close. Times are
 medians for the first and second sessions. Peak MLX allocator memory includes
 resident weights and is the maximum across both sessions in each worker.

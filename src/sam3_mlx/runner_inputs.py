@@ -248,7 +248,9 @@ def validate_arguments(
         if prompt is not None:
             raise InvalidInputError("Text prompts require mode='grounding'")
         if resolution != DEFAULT_IMAGE_RESOLUTION:
-            raise InvalidInputError(f"Interactive prompts require resolution={DEFAULT_IMAGE_RESOLUTION}")
+            raise InvalidInputError(
+                f"Interactive prompts require resolution={DEFAULT_IMAGE_RESOLUTION}"
+            )
         if box is not None and not box_label:
             raise InvalidInputError("Interactive boxes must be positive")
         if box is not None:

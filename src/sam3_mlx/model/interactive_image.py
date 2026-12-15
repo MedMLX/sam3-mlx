@@ -5,8 +5,8 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import mlx.core as mx
-from mlx import nn
 import numpy as np
+from mlx import nn
 
 from sam3_mlx.mlx_runtime import evaluate_boundary, to_numpy
 from sam3_mlx.model.sam1_task_predictor import FEATURE_SIZES, postprocess_masks

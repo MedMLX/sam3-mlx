@@ -1,7 +1,7 @@
 """Execute the original Apple Silicon FP32 resize with patched TorchVision."""
 
-from collections.abc import Callable
 import importlib
+from collections.abc import Callable
 from typing import Protocol, Self, cast
 
 import numpy as np

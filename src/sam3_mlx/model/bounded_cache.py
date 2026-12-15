@@ -2,20 +2,14 @@
 
 from __future__ import annotations
 
-from collections import OrderedDict
-from collections.abc import Callable
-from threading import Lock
-from typing import Concatenate, Generic, Hashable, ParamSpec, TypeVar
 import weakref
-
-K = TypeVar("K", bound=Hashable)
-V = TypeVar("V")
-T = TypeVar("T")
-P = ParamSpec("P")
-R = TypeVar("R")
+from collections import OrderedDict
+from collections.abc import Callable, Hashable
+from threading import Lock
+from typing import Concatenate
 
 
-def weak_method(owner: T, fn: Callable[Concatenate[T, P], R]) -> Callable[P, R]:
+def weak_method[T, **P, R](owner: T, fn: Callable[Concatenate[T, P], R]) -> Callable[P, R]:
     """Bind ``fn`` to ``owner`` through a weak reference so cached compiled graphs cannot cycle."""
     owner_name = type(owner).__name__
     ref = weakref.ref(owner)
@@ -29,7 +23,7 @@ def weak_method(owner: T, fn: Callable[Concatenate[T, P], R]) -> Callable[P, R]:
     return _call
 
 
-class BoundedLRUCache(Generic[K, V]):
+class BoundedLRUCache[K: Hashable, V]:
     """Thread-safe least-recently-used map with a fixed entry bound.
 
     Model modules are shared across predictor sessions, so the position, RoPE,
@@ -59,7 +53,7 @@ class BoundedLRUCache(Generic[K, V]):
             return self._data[key]
 
     def __setitem__(self, key: K, value: V) -> None:
-        """Insert or replace ``key`` as the most recent entry, evicting the least recent beyond ``maxsize``."""
+        """Insert or replace ``key`` as most recent, evicting the oldest past ``maxsize``."""
         with self._lock:
             if key in self._data:
                 self._data.move_to_end(key)

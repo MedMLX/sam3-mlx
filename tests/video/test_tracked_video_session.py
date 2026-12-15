@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from tests._images import chest_frame
-
 import warnings
 from collections.abc import Callable
 from pathlib import Path
@@ -20,8 +18,9 @@ from sam3_mlx.model.sam3_image import Sam3Image
 from sam3_mlx.model.sam3_video_inference import Sam3VideoInference, VideoOutputs
 from sam3_mlx.model.sam3_video_predictor import Sam3VideoPredictor
 from sam3_mlx.tracking import LOW_SCORE_THRESH
-from tests.api._stubs import FRAME_SIZE, StubImageModel
+from tests._images import chest_frame
 from tests._paths import MEDICAL_FIXTURE_ROOT
+from tests.api._stubs import FRAME_SIZE, StubImageModel
 
 WIDTH, HEIGHT = FRAME_SIZE
 type SceneObject = tuple[str, tuple[float, float, float, float], float]
@@ -29,7 +28,7 @@ type Scene = Callable[[int], list[SceneObject]]
 
 
 def _crossing(frame_idx: int) -> list[SceneObject]:
-    """Two boxes that meet at frame 7; listed in reverse order on odd frames, so frame-local ids flip."""
+    """Two boxes meeting at frame 7; listed in reverse on odd frames so local ids flip."""
     objects: list[SceneObject] = [
         ("left", (150.0 + 10 * frame_idx, 100.0, 210.0 + 10 * frame_idx, 160.0), 0.9),
         ("right", (290.0 - 10 * frame_idx, 120.0, 350.0 - 10 * frame_idx, 180.0), 0.8),
@@ -57,13 +56,23 @@ class _SceneProcessor:
         return state
 
     def add_geometric_prompt(
-        self, box: list[float], label: bool, state: dict[str, object], *, run_grounding: bool = True,
+        self,
+        box: list[float],
+        label: bool,
+        state: dict[str, object],
+        *,
+        run_grounding: bool = True,
     ) -> dict[str, object]:
         del box, label, run_grounding
         return state
 
     def add_point_prompt(
-        self, points: list[list[float]], labels: list[bool], state: dict[str, object], *, run_grounding: bool = True,
+        self,
+        points: list[list[float]],
+        labels: list[bool],
+        state: dict[str, object],
+        *,
+        run_grounding: bool = True,
     ) -> dict[str, object]:
         del points, labels, run_grounding
         return state
@@ -158,7 +167,9 @@ def test_tracking_uses_low_score_detections_and_holds_back_new_objects(
     def scene(frame_idx: int) -> list[SceneObject]:
         objects = _crossing(frame_idx)
         if frame_idx in (3, 4):
-            objects = [(label, box, 0.3 if label == "left" else score) for label, box, score in objects]
+            objects = [
+                (label, box, 0.3 if label == "left" else score) for label, box, score in objects
+            ]
         if frame_idx >= 2:
             objects.append(("late", (300.0, 300.0, 360.0, 360.0), 0.7))
         objects.append(("faint", (500.0, 400.0, 560.0, 460.0), 0.3))
@@ -304,7 +315,7 @@ def test_seeded_model_tracks_a_static_clip() -> None:
     detections = set(_rows(untracked[0]))
     scores: NDArray[np.float32] = untracked[0]["out_probs"]
     assert len(detections) > 1 and all(set(_rows(outputs)) == detections for outputs in untracked)
-    assert LOW_SCORE_THRESH < scores.min() and scores.max() < 0.2
+    assert scores.min() > LOW_SCORE_THRESH and scores.max() < 0.2
 
     state = model.init_state(frames, track=True)
     model.add_prompt(state, frame_idx=0, text_str="lesion")

@@ -1,11 +1,10 @@
 import importlib
 
-import numpy as np
 import mlx.core as mx
+import numpy as np
 
 from sam3_mlx.mlx_runtime import to_numpy
 from sam3_mlx.model.maskformer_segmentation import PixelDecoder
-
 
 torch = importlib.import_module("torch")
 

@@ -1,22 +1,23 @@
 """Image preprocessing, prompt state and synthetic grounding output contracts."""
 
-from collections.abc import Callable, Mapping
 import importlib
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import TypedDict, cast
 
-from hypothesis import given, settings, strategies as st
+import mlx.core as mx
 import numpy as np
 import numpy.typing as npt
-from PIL import Image, UnidentifiedImageError
 import pytest
-import mlx.core as mx
+from hypothesis import given, settings
+from hypothesis import strategies as st
+from PIL import Image, UnidentifiedImageError
 
+import sam3_mlx.model.sam3_image_processor as image_processor
 from sam3_mlx.mlx_runtime import to_numpy
 from sam3_mlx.model.box_ops import box_cxcywh_to_xyxy
 from sam3_mlx.model.data_misc import FindStage
 from sam3_mlx.model.geometry_encoders import Prompt
-import sam3_mlx.model.sam3_image_processor as image_processor
 from sam3_mlx.model.sam3_image import RawPrediction
 from sam3_mlx.model.sam3_image_processor import (
     ImageSource,
@@ -26,9 +27,9 @@ from sam3_mlx.model.sam3_image_processor import (
     resize_uint8_bilinear_like_torchvision,
     transform,
 )
+from tests._images import chest_input
 from tests._json_contracts import require_list, require_mapping
 from tests._paths import MEDICAL_FIXTURE_ROOT
-from tests._images import chest_input
 from tests._resize_reference import resize_reference_float32
 
 
@@ -459,7 +460,9 @@ def test_set_image_batch_accepts_mixed_sources_and_records_each_size(
     model = FakeModel()
     processor = Sam3Processor(model, resolution=14)
 
-    state = processor.set_image_batch([str(path), image, np.asarray(_real_rgb_image(5, 3), dtype=np.uint8)])
+    state = processor.set_image_batch(
+        [str(path), image, np.asarray(_real_rgb_image(5, 3), dtype=np.uint8)]
+    )
 
     assert state["original_heights"] == [2, 2, 3]
     assert state["original_widths"] == [4, 4, 5]
@@ -517,7 +520,9 @@ def test_single_prompts_reject_invalid_inputs_without_mutating_state(
 
 
 @pytest.mark.parametrize("cache_size", [0, 2])
-def test_prompt_replacement_is_atomic_and_deferred_edits_invalidate_old_masks(cache_size: int) -> None:
+def test_prompt_replacement_is_atomic_and_deferred_edits_invalidate_old_masks(
+    cache_size: int,
+) -> None:
     """A failed prompt keeps the previous prediction and a pending prompt has none yet."""
     model = FakeModel(_three_query_outputs(10.0))
     processor = Sam3Processor(model, resolution=14, text_cache_size=cache_size)
@@ -527,7 +532,7 @@ def test_prompt_replacement_is_atomic_and_deferred_edits_invalidate_old_masks(ca
     processor.add_point_prompt([0.5, 0.5], True, state)
     before = to_numpy(state["masks"]).copy()
     language = _language_outputs(state)
-    with pytest.raises(ValueError, match="text|prompt"):
+    with pytest.raises(ValueError, match=r"text|prompt"):
         processor.set_text_prompt("  ", state)
     model.outputs = _three_query_outputs(float("nan"))
     with pytest.raises(ValueError, match="non-finite"):
@@ -928,7 +933,7 @@ def test_predict_rejects_nonfinite_outputs_before_thresholding(
 
 
 def test_processor_predict_raw_is_unfiltered_and_predict_materializes() -> None:
-    """Return raw logits before filtering; ``predict`` produces thresholded masks, boxes and scores."""
+    """Return raw logits before filtering; ``predict`` produces masks, boxes and scores."""
     presence_logit = 10.0
     model = FakeModel(_three_query_outputs(presence_logit))
     processor = Sam3Processor(model, resolution=14, confidence_threshold=0.5)
@@ -1024,7 +1029,7 @@ def test_nonempty_prediction_requires_a_valid_mask_grid() -> None:
 
 _numpy_to_uint8 = cast(
     Callable[[npt.NDArray[np.generic]], npt.NDArray[np.uint8]],
-    getattr(image_processor, "_numpy_to_uint8"),
+    vars(image_processor)["_numpy_to_uint8"],
 )
 
 

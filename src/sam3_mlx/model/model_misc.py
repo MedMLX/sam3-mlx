@@ -10,11 +10,11 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable
-from importlib import import_module
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Protocol, cast
 
 import mlx.core as mx
 import mlx.utils as mlx_utils
+from medmlx_core.typing import NeuralRuntime, UtilsRuntime
 from mlx import nn
 
 from sam3_mlx.model.position_encoding import sine_encode
@@ -24,20 +24,27 @@ if TYPE_CHECKING:
     from sam3_mlx.model.decoder import TransformerDecoder
     from sam3_mlx.model.encoder import TransformerEncoderFusion
 
-# MLX exports these without type information.
-relu = cast(Callable[[mx.array], mx.array], getattr(nn, "relu"))
-_glorot_uniform = cast(
-    Callable[[], Callable[[mx.array, float], mx.array]],
-    getattr(import_module("mlx.nn.init"), "glorot_uniform"),
-)
-_tree_map_with_path = cast(
-    Callable[[Callable[[str, mx.array], mx.array], object], dict[str, object]],
-    getattr(mlx_utils, "tree_map_with_path"),
-)
+
+class _GlorotInit(Protocol):
+    def glorot_uniform(self) -> Callable[[mx.array, float], mx.array]: ...
+
+
+class _NeuralWithInit(Protocol):
+    @property
+    def init(self) -> _GlorotInit: ...
+
+
+class _UpdatableModule(Protocol):
+    def update(self, parameters: object) -> object: ...
+
+
+relu = cast(NeuralRuntime, nn).relu
+_glorot_uniform = cast(_NeuralWithInit, nn).init.glorot_uniform
+_tree_map_with_path = cast(UtilsRuntime, mlx_utils).tree_map_with_path
 
 
 def inverse_sigmoid(x: mx.array, eps: float = 1e-3) -> mx.array:
-    """Return ``log(x / (1 - x))`` with ``x`` clipped to [0, 1] and both terms floored at ``eps``."""
+    """Return ``log(x / (1 - x))`` clipped to ``[0, 1]`` with both terms floored at ``eps``."""
     x = mx.clip(x, 0, 1)
     x1 = mx.clip(x, eps, None)
     x2 = mx.clip((1 - x), eps, None)
@@ -126,7 +133,7 @@ class MLP(nn.Module):
         super().__init__()
         h = [hidden_dim] * (num_layers - 1)
         self.layers = [
-            nn.Linear(n, k) for n, k in zip([input_dim] + h, h + [output_dim])
+            nn.Linear(n, k) for n, k in zip([input_dim, *h], [*h, output_dim], strict=True)
         ]
         if residual and input_dim != output_dim:
             raise ValueError("residual is only supported if input_dim == output_dim")
@@ -251,8 +258,9 @@ class TransformerWrapper(nn.Module):
                 return glorot(value, 1.0)
             return value
 
-        update = cast(Callable[[dict[str, object]], object], getattr(self, "update"))
-        update(_tree_map_with_path(init, cast(object, self.parameters())))
+        cast(_UpdatableModule, self).update(
+            _tree_map_with_path(init, cast(object, self.parameters()))
+        )
 
 
 def gen_sineembed_for_position(boxes: mx.array, num_feats: int = 256) -> mx.array:

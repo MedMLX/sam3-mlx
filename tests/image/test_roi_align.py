@@ -2,23 +2,22 @@
 
 from __future__ import annotations
 
-
 import importlib
 import math
-from collections.abc import Callable
 from types import ModuleType
-from typing import cast
+from typing import Protocol, cast
 
-from hypothesis import given, settings, strategies as st
 import mlx.core as mx
 import numpy as np
-from numpy.typing import NDArray
 import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
+from numpy.typing import NDArray
 from PIL import Image
-from tests._paths import MEDICAL_FIXTURE_ROOT
 
 from sam3_mlx.mlx_runtime import evaluate_boundary, to_numpy
 from sam3_mlx.model.roi_align import roi_align
+from tests._paths import MEDICAL_FIXTURE_ROOT
 
 
 def _load_torchvision() -> tuple[ModuleType, ModuleType]:
@@ -276,11 +275,18 @@ def test_roi_align_accepts_per_image_box_lists_including_empty_entries() -> None
         (mx.array(_fixture_image(2, 2)[0, :1]), [mx.zeros((0, 4))], 1, ValueError),  # input rank
         (mx.array(_fixture_image(2, 2)[:1, :1]), [mx.zeros((1, 5))], 1, ValueError),  # box shape
         (mx.array(_fixture_image(2, 2)[:1, :1]), [], 1, ValueError),  # empty outer sequence
-        (mx.array(_fixture_image(2, 2)[:1, :1]), [mx.zeros((0, 4))] * 2, 1, ValueError),  # longer than batch
+        (
+            mx.array(_fixture_image(2, 2)[:1, :1]), [mx.zeros((0, 4))] * 2, 1, ValueError
+        ),  # longer than batch
         (mx.array(_fixture_image(2, 2)[:1, :1]).astype(mx.int32), [mx.zeros((0, 4))], 1, TypeError),
         (mx.array(_fixture_image(2, 2)[:1, :1]), [mx.zeros((0, 4), dtype=mx.int32)], 1, TypeError),
         (mx.array(_fixture_image(2, 2)[:1, :1]), [mx.zeros((0, 4))], 0, ValueError),  # output size
-        (mx.array(_fixture_image(2, 2)[:1, :1]), [mx.array([[float("nan"), 0.0, 1.0, 1.0]])], 1, ValueError),
+        (
+            mx.array(_fixture_image(2, 2)[:1, :1]),
+            [mx.array([[float("nan"), 0.0, 1.0, 1.0]])],
+            1,
+            ValueError,
+        ),
     ],
     ids=(
         "input-rank",
@@ -303,14 +309,28 @@ def test_roi_align_rejects_invalid_inputs(
         roi_align(image, boxes, height, 1)
 
 
+class _TorchTensor(Protocol):
+    def numpy(self) -> object: ...
+
+
+class _TorchModule(Protocol):
+    def tensor(self, data: object) -> _TorchTensor: ...
+
+
+class _TorchVisionOps(Protocol):
+    def roi_align(
+        self,
+        input: _TorchTensor,
+        boxes: list[_TorchTensor],
+        output_size: tuple[int, int],
+    ) -> _TorchTensor: ...
+
+
 def test_roi_align_matches_torchvision_when_available() -> None:
     """Compare synthetic ROIs with TorchVision's default adaptive, unaligned mode."""
-    torch, torchvision_ops = _load_torchvision()
-    torch_tensor = cast(Callable[[object], object], getattr(torch, "tensor"))
-    official_roi_align = cast(
-        Callable[..., object],
-        getattr(torchvision_ops, "roi_align"),
-    )
+    torch_mod, torchvision_ops_mod = _load_torchvision()
+    torch_tensor = cast(_TorchModule, torch_mod).tensor
+    official_roi_align = cast(_TorchVisionOps, torchvision_ops_mod).roi_align
 
     image = _fixture_image()
     rois = np.array(
@@ -342,7 +362,7 @@ def test_roi_align_matches_torchvision_when_available() -> None:
             [torch_tensor(boxes) for boxes in per_image_numpy],
             output_size=(3, 2),
         )
-        official_numpy = to_numpy(getattr(official, "numpy")(), dtype=np.float32)
+        official_numpy = to_numpy(official.numpy(), dtype=np.float32)
         actual = roi_align(
             mx.array(image), [mx.array(boxes) for boxes in per_image_numpy], 3, 2
         )
@@ -373,12 +393,9 @@ def test_roi_align_handles_inverted_and_arbitrary_boxes_like_torchvision(
     pooled_w: int,
 ) -> None:
     """Arbitrary, degenerate, and inverted boxes stay finite and match TorchVision."""
-    torch, torchvision_ops = _load_torchvision()
-    torch_tensor = cast(Callable[[object], object], getattr(torch, "tensor"))
-    official_roi_align = cast(
-        Callable[..., object],
-        getattr(torchvision_ops, "roi_align"),
-    )
+    torch_mod, torchvision_ops_mod = _load_torchvision()
+    torch_tensor = cast(_TorchModule, torch_mod).tensor
+    official_roi_align = cast(_TorchVisionOps, torchvision_ops_mod).roi_align
 
     image = _fixture_image(5, 6)[:1]
     boxes_np = np.asarray(raw_boxes, dtype=np.float32).reshape(-1, 4)
@@ -387,7 +404,7 @@ def test_roi_align_handles_inverted_and_arbitrary_boxes_like_torchvision(
         [torch_tensor(boxes_np)],
         output_size=(pooled_h, pooled_w),
     )
-    official_np = to_numpy(getattr(official, "numpy")(), dtype=np.float32)
+    official_np = to_numpy(official.numpy(), dtype=np.float32)
 
     actual = roi_align(mx.array(image), [mx.array(boxes_np)], pooled_h, pooled_w)
     evaluate_boundary(actual)

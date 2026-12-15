@@ -10,12 +10,12 @@ and points normalized (x, y), both in [0, 1] relative to the original image.
 Predicted boxes are returned as (x0, y0, x1, y1) in original image pixels.
 """
 
+import os
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
-import os
 from functools import lru_cache
 from numbers import Integral
-from typing import Literal, Protocol, TypeAlias, cast
+from typing import Literal, Protocol, cast
 
 import mlx.core as mx
 import numpy as np
@@ -30,17 +30,22 @@ from sam3_mlx.model.data_misc import FindStage, interpolate, resize_binary, upsa
 from sam3_mlx.model.geometry_encoders import Prompt
 from sam3_mlx.model.io_utils import EIGHT_BIT_HINT, open_rgb_image, reject_high_bit_depth
 from sam3_mlx.model.prompt_state import (
-    PointInput, PointLabels, ProcessorState, fresh_prompt_state, prompt_values, validate_threshold,
+    PointInput,
+    PointLabels,
+    ProcessorState,
+    fresh_prompt_state,
+    prompt_values,
+    validate_threshold,
 )
 from sam3_mlx.model.sam3_image import RawPrediction
 from sam3_mlx.precision import cast_visual_input, model_precision
 from sam3_mlx.resolutions import DEFAULT_IMAGE_RESOLUTION, PATCH_SIZE
 
 DEFAULT_TEXT_CACHE_SIZE = 8
-IndexArray: TypeAlias = npt.NDArray[np.int64]
-WeightArray: TypeAlias = npt.NDArray[np.float32]
-ResizeWeights: TypeAlias = tuple[IndexArray, WeightArray]
-ImageSource: TypeAlias = str | os.PathLike[str] | Image.Image | npt.NDArray[np.generic]
+type IndexArray = npt.NDArray[np.int64]
+type WeightArray = npt.NDArray[np.float32]
+type ResizeWeights = tuple[IndexArray, WeightArray]
+type ImageSource = str | os.PathLike[str] | Image.Image | npt.NDArray[np.generic]
 
 
 def _score_keep_indices(scores: mx.array, threshold: float) -> mx.array:
@@ -118,14 +123,15 @@ class MaskBatches:
     def dense(self) -> mx.array:
         """Assemble the complete Boolean tensor requested by ``Sam3Processor.predict``."""
         count, height, width = self.shape
-        if 0 < count <= self.batch_size:
+        if count == 0:
+            return mx.zeros((0, 1, height, width), dtype=mx.bool_)
+        if count <= self.batch_size:
             return next(iter(self))
-        result = mx.zeros((count, 1, height, width), dtype=mx.bool_)
-        for index, block in enumerate(self):
-            start = index * self.batch_size
-            result[start : start + block.shape[0]] = block
-            evaluate_boundary(result)
-        return result
+        blocks: list[mx.array] = []
+        for block in self:
+            evaluate_boundary(block)
+            blocks.append(block)
+        return mx.concat(blocks, axis=0)
 
 
 @dataclass(frozen=True, slots=True)

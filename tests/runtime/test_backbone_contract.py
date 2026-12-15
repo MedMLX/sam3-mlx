@@ -4,22 +4,22 @@ from typing import cast
 
 import mlx.core as mx
 import pytest
-from tests._images import chest_input
 
 from sam3_mlx.checkpoint_mapping import flatten_model_parameters
 from sam3_mlx.mlx_runtime import evaluate_boundary
 from sam3_mlx.model.necks import (
+    Sam3DualViTDetNeck,
     Scale0_5FN,
     Scale1FN,
     Scale2FN,
     Scale4FN,
     ScaleHead,
-    Sam3DualViTDetNeck,
 )
 from sam3_mlx.model.position_encoding import PositionEmbeddingSine
 from sam3_mlx.model.vitdet import ViT
 from sam3_mlx.model.vl_combiner import SAM3VLBackbone
 from sam3_mlx.precision import apply_precision_policy
+from tests._images import chest_input
 
 
 def _dual_neck() -> Sam3DualViTDetNeck:

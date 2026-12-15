@@ -26,7 +26,10 @@ from PIL import Image
 from sam3_mlx.mlx_runtime import evaluate_boundary
 from sam3_mlx.model.io_utils import VideoFrameSource, load_video_frames
 from sam3_mlx.model.prompt_state import (
-    ProcessorState, fresh_prompt_state, prompt_values, validate_threshold,
+    ProcessorState,
+    fresh_prompt_state,
+    prompt_values,
+    validate_threshold,
 )
 from sam3_mlx.model.sam3_image import Sam3Image
 from sam3_mlx.model.sam3_image_processor import ProcessorModel, Sam3Processor, transform
@@ -233,7 +236,7 @@ class Sam3VideoInference:
         resource_path: str | os.PathLike[str] | Sequence[Image.Image],
         track: bool = False,
     ) -> VideoInferenceState:
-        """Open a video (file, image folder, image file or list of PIL images) as a session without a prompt.
+        """Open a video (file, image folder, image, or PIL image list) as a promptless session.
 
         Frames come from ``load_video_frames`` and are resized by the session's
         image processor. With ``track``, ``propagate_in_video`` returns persistent
@@ -360,7 +363,7 @@ class Sam3VideoInference:
         max_frame_num_to_track: int | None = None,
         output_prob_thresh: float | None = None,
         reverse: bool = False,
-    ) -> Generator[tuple[int, VideoOutputs], None, None]:
+    ) -> Generator[tuple[int, VideoOutputs]]:
         """Yield ``(frame_idx, outputs)`` by re-running the prompt on each frame in order.
 
         Forward includes ``start_frame_idx`` (default: the prompt's frame) and up to

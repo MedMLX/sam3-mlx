@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from tests._images import chest_frame
-
 import os
 from collections.abc import Sequence
 from pathlib import Path
@@ -15,6 +13,7 @@ from PIL import Image
 import sam3_mlx.model.sam3_video_inference as sam3_video_inference
 from sam3_mlx.model.sam3_video_inference import Sam3VideoInference, VideoInferenceState
 from sam3_mlx.model.sam3_video_predictor import Sam3VideoPredictor
+from tests._images import chest_frame
 from tests.api._stubs import FRAME_SIZE, FakeImageProcessor, StubImageModel
 
 type Resource = str | os.PathLike[str] | Sequence[Image.Image]
