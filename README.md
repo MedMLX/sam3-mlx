@@ -14,7 +14,7 @@ Segment objects in images or video frames with text, boxes or points.
 
 <a href="https://medmlx.org/models/sam3-mlx/"><img src="https://raw.githubusercontent.com/MedMLX/sam3-mlx/main/docs/showcase.png" alt="An abdominal CT slice, the SAM 3 mask for the text prompt liver, and the AMOS22 reference liver label" width="100%"></a>
 
-<sub>Abdominal CT and reference label from [AMOS22](https://zenodo.org/records/7262581), CC BY 4.0.</sub>
+<sub>Abdominal CT, SAM 3 prediction for “liver” and reference mask from [AMOS22](https://zenodo.org/records/7262581) (Ji et al., CC BY 4.0).</sub>
 
 [Model guide](https://medmlx.org/models/sam3-mlx/) · [Weights](https://huggingface.co/mlx-community/sam3-image) · [Original model](https://github.com/facebookresearch/sam3)
 
@@ -43,6 +43,12 @@ from the source checkout and use its `.venv` environment.
 
 ## Run
 
+Download the example image.
+
+```sh
+curl -LO https://raw.githubusercontent.com/scikit-image/scikit-image/v0.25.2/skimage/data/astronaut.png
+```
+
 ```python
 from sam3_mlx import run
 
@@ -52,12 +58,6 @@ print(result["outputs"]["mask"])
 
 The first run downloads [`mlx-community/sam3-image`](https://huggingface.co/mlx-community/sam3-image)
 (3.4 GB). Use `medmlx setup sam3` to download the base model ahead of time.
-
-Download the example image with
-
-```sh
-curl -LO https://raw.githubusercontent.com/scikit-image/scikit-image/v0.25.2/skimage/data/astronaut.png
-```
 
 ### Inputs and outputs
 
@@ -206,8 +206,8 @@ first frame gets IDs immediately. Later arrivals need three more detections.
 With the default threshold of 0.5, a score as low as 0.1 can continue
 an active track. Starting or recovering a track requires at least 0.5.
 
-The default FP32 video predictor reuses the vision transformer's output
-when you revisit a frame. Set the cache limits on `build_sam3_predictor`.
+Version 0.4.2 caches four frames by default. In the [development version](https://github.com/MedMLX/sam3-mlx/tree/dev),
+`build_sam3_predictor` accepts the following cache limits.
 
 | Option | Default per session |
 | :--- | :--- |
