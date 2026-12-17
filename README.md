@@ -240,7 +240,7 @@ Weight terms are the [SAM License](https://github.com/MedMLX/sam3-mlx/blob/v0.5.
 Follow the [MedMLX MCP setup guide](https://github.com/MedMLX/medmlx/blob/main/docs/mcp.md) to run `sam3` from an MCP client. Weights download on first use.
 
 ```sh
-uv tool install --python 3.13 "medmlx[segment,mcp]"
+uv tool install --python 3.13 "medmlx[all,mcp]"
 medmlx describe sam3
 ```
 
