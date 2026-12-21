@@ -16,7 +16,7 @@ Segment objects in images or video frames with text, boxes or points.
 
 <sub>Abdominal CT, SAM 3 prediction for “liver” and reference mask from [AMOS22](https://zenodo.org/records/7262581) (Ji et al., CC BY 4.0).</sub>
 
-[Model guide](https://medmlx.org/models/sam3-mlx/) · [Weights](https://huggingface.co/mlx-community/sam3-image) · [Original model](https://github.com/facebookresearch/sam3)
+[Model guide](https://medmlx.org/models/sam3-mlx/) · [Get started with MedMLX](https://medmlx.org/get-started/) · [Weights](https://huggingface.co/mlx-community/sam3-image) · [Original model](https://github.com/facebookresearch/sam3)
 
 </div>
 
