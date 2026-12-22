@@ -23,7 +23,7 @@ import numpy.typing as npt
 from medmlx_core.typing import ArrayLayer, MetalKernel
 from PIL import Image
 
-from sam3_mlx.mlx_runtime import evaluate_boundary, scalar_int, to_numpy
+from sam3_mlx.mlx_runtime import evaluate_boundary, scalar_int
 from sam3_mlx.model.bounded_cache import BoundedLRUCache
 from sam3_mlx.model.box_ops import box_cxcywh_to_xyxy
 from sam3_mlx.model.data_misc import FindStage, interpolate, resize_binary, upsample_weights_1d
@@ -328,28 +328,6 @@ def _resize_uint8_bilinear_mx(
         grid=(out_w, out_h, 1),
         threadgroup=(min(out_w, 32), min(out_h, 8), 1),
     )[0]
-
-
-def resize_uint8_bilinear_like_torchvision(
-    image: npt.NDArray[np.uint8],
-    size: tuple[int, int],
-) -> npt.NDArray[np.uint8]:
-    """Resize HWC uint8 RGB with the FP32 bilinear reference and uint8 rounding."""
-    out_h, out_w = size
-    if image.ndim != 3 or image.shape[2] != 3:
-        raise ValueError("Torchvision-style resize expects an RGB image array.")
-    in_h, in_w, _ = image.shape
-    if (in_h, in_w) == (out_h, out_w):
-        if in_h < 1 or in_w < 1:
-            raise ValueError(
-                f"Resize dimensions must be positive; got {(in_h, in_w)} -> {size}."
-            )
-        return image.copy()
-    resized = _resize_uint8_bilinear_mx(
-        mx.array(np.ascontiguousarray(image, dtype=np.uint8), dtype=mx.uint8),
-        size,
-    )
-    return to_numpy(resized, dtype=np.uint8)
 
 
 def _preprocess_rgb(image: Image.Image, resolution: int) -> mx.array:
