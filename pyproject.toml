@@ -5,7 +5,7 @@ description = "Segment objects in images from text, box or point prompts with Me
 readme = "README.md"
 license = "LicenseRef-SAM AND MIT"
 license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
-requires-python = ">=3.13,<3.14"
+requires-python = ">=3.13,<3.15"
 authors = [
     { name = "Joseph Sandoval" },
     { name = "Alfredo Sandoval Jr." },
@@ -18,6 +18,7 @@ classifiers = [
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3 :: Only",
     "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
     "Topic :: Scientific/Engineering :: Image Processing",
     "Topic :: Scientific/Engineering :: Image Recognition",

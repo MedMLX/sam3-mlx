@@ -23,8 +23,8 @@ from sam3_mlx.model.sam3_image_processor import (
     ImageSource,
     ProcessorState,
     Sam3Processor,
+    _resize_uint8_bilinear_mx,  # pyright: ignore[reportPrivateUsage]
     normalize_text_prompt_key,
-    resize_uint8_bilinear_like_torchvision,
     transform,
 )
 from tests._images import chest_input
@@ -212,12 +212,19 @@ def _xray_pixels() -> npt.NDArray[np.uint8]:
         return np.asarray(image.convert("RGB"), dtype=np.uint8)
 
 
+def _resize_uint8(
+    image: npt.NDArray[np.uint8], size: tuple[int, int]
+) -> npt.NDArray[np.uint8]:
+    """Resize on Metal as ``transform`` does and return host pixels."""
+    return to_numpy(_resize_uint8_bilinear_mx(mx.array(image), size), dtype=np.uint8)
+
+
 def test_resize_uint8_bilinear_matches_torchvision_upsample_literal() -> None:
     image = _xray_pixels()[400:402, 300:302]
     expected = np.array([[162, 163, 165, 166], [162, 162, 164, 166],
                          [160, 162, 164, 164], [160, 161, 163, 164]], dtype=np.uint8)
     np.testing.assert_array_equal(
-        resize_uint8_bilinear_like_torchvision(image, (4, 4)),
+        _resize_uint8(image, (4, 4)),
         np.repeat(expected[..., None], 3, axis=2),
     )
 
@@ -225,7 +232,7 @@ def test_resize_uint8_bilinear_matches_torchvision_upsample_literal() -> None:
 def test_resize_uint8_bilinear_matches_torchvision_float_tie_direction() -> None:
     # This real X-ray row has 174 and 183 at columns 21 and 22.
     image = _xray_pixels()[526:527, 16:272]
-    resized = resize_uint8_bilinear_like_torchvision(image, (4, 1008))
+    resized = _resize_uint8(image, (4, 1008))
     assert resized[0, 87, 2] == 181
 
 
@@ -233,7 +240,7 @@ def test_resize_uint8_bilinear_matches_torchvision_antialiased_downsample_litera
     image = _xray_pixels()[400:405, 300:304]
     expected = np.array([[162, 166, 169], [161, 164, 168]], dtype=np.uint8)
     np.testing.assert_array_equal(
-        resize_uint8_bilinear_like_torchvision(image, (2, 3)),
+        _resize_uint8(image, (2, 3)),
         np.repeat(expected[..., None], 3, axis=2),
     )
 
@@ -305,7 +312,7 @@ def test_transform_matches_torchvision_on_real_image_aspect_ratios() -> None:
             _call_method(official_hwc, "numpy"),
             dtype=np.uint8,
         )
-        local_uint8 = resize_uint8_bilinear_like_torchvision(
+        local_uint8 = _resize_uint8(
             to_numpy(image, dtype=np.uint8),
             (resolution, resolution),
         )

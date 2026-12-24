@@ -16,7 +16,7 @@ Segment objects in images or video frames with text, boxes or points.
 
 <sub>Abdominal CT, SAM 3 prediction for “liver” and reference mask from [AMOS22](https://zenodo.org/records/7262581) (Ji et al., CC BY 4.0).</sub>
 
-[Model guide](https://medmlx.org/models/sam3-mlx/) · [Weights](https://huggingface.co/mlx-community/sam3-image) · [Original model](https://github.com/facebookresearch/sam3)
+[Model guide](https://medmlx.org/models/sam3-mlx/) · [Get started with MedMLX](https://medmlx.org/get-started/) · [Weights](https://huggingface.co/mlx-community/sam3-image) · [Original model](https://github.com/facebookresearch/sam3)
 
 </div>
 
@@ -237,18 +237,12 @@ Weight terms are the [SAM License](https://github.com/MedMLX/sam3-mlx/blob/v0.5.
 
 ## Use with MedMLX
 
-Use the [MedMLX MCP server](https://github.com/MedMLX/medmlx/blob/main/docs/mcp.md) to run `sam3` from an MCP client. Weights download on first use.
+Follow the [MedMLX MCP setup guide](https://github.com/MedMLX/medmlx/blob/main/docs/mcp.md) to run `sam3` from an MCP client. Weights download on first use.
 
 ```sh
-uv tool install --python 3.13 "medmlx[segment,mcp]"
-MEDMLX="$(uv tool dir --bin --color never)/medmlx"
-mkdir -p "$HOME/medmlx-work"
-claude mcp add --scope user medmlx -- "$MEDMLX" serve --root "$HOME/medmlx-work"
+uv tool install --python 3.13 "medmlx[all,mcp]"
+medmlx describe sam3
 ```
-
-For Codex, use `codex mcp add medmlx -- "$MEDMLX" serve --root "$HOME/medmlx-work"`. Other MCP clients take the same command and arguments. The same install provides the `medmlx` CLI, for example `medmlx describe sam3`.
-
-> **For AI agents:** prefer the MedMLX MCP tools (`list_models`, `describe_model`, `model_readiness`, `run_model`, `get_job`) over writing Python against this package.
 
 ## License
 
