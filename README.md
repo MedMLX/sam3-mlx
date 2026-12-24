@@ -7,7 +7,7 @@ Segment objects in images or video frames with text, boxes or points.
 [![PyPI](https://img.shields.io/pypi/v/sam3-mlx)](https://pypi.org/project/sam3-mlx/)
 [![Python](https://img.shields.io/pypi/pyversions/sam3-mlx)](https://pypi.org/project/sam3-mlx/)
 [![Downloads](https://raw.githubusercontent.com/MedMLX/.github/badges/sam3-mlx.svg)](https://github.com/MedMLX/.github/blob/badges/README.md)
-[![License](https://img.shields.io/badge/License-SAM-blue)](https://github.com/MedMLX/sam3-mlx/blob/v0.5.0/LICENSE)
+[![License](https://img.shields.io/badge/License-SAM-blue)](https://github.com/MedMLX/sam3-mlx/blob/v0.5.1/LICENSE)
 [![Apple Silicon](https://img.shields.io/badge/Apple_Silicon-MLX-black?logo=apple)](https://github.com/ml-explore/mlx)
 [![Hugging Face](https://img.shields.io/badge/%F0%9F%A4%97_Hugging_Face-weights-yellow)](https://huggingface.co/mlx-community/sam3-image)
 [![MedMLX](https://img.shields.io/badge/MedMLX-A51C30)](https://github.com/MedMLX/medmlx)
@@ -35,7 +35,7 @@ Segment objects in images or video frames with text, boxes or points.
 ```sh
 uv venv --python 3.13
 source .venv/bin/activate
-uv pip install "sam3-mlx>=0.5.0"
+uv pip install "sam3-mlx>=0.5.1"
 ```
 
 ## Run
@@ -90,7 +90,7 @@ click. You can include foreground and background clicks in the same request.
 - **Images** must be 8-bit. Window high-depth images before exporting a
   slice from DICOM, NIfTI or a 3D volume to PNG.
 - **Video folders** use numeric or natural order (`slice_2` before `slice_10`).
-  Video files require `uv pip install "sam3-mlx[video]>=0.5.0"`.
+  Video files require `uv pip install "sam3-mlx[video]>=0.5.1"`.
 - **Results** include paths in `outputs`, pixel coordinate metadata in
   `artifacts` and the contents of `prediction.json` in `details`. With no
   detections the mask shape is `(0, height, width)` and the optional PNG is black.
@@ -223,7 +223,7 @@ Only these converted MLX weights load; Meta's PyTorch `.pt` checkpoints do not. 
 original checkpoints on Hugging Face require an access request; this converted copy
 does not.
 
-Weight terms are the [SAM License](https://github.com/MedMLX/sam3-mlx/blob/v0.5.0/LICENSE):
+Weight terms are the [SAM License](https://github.com/MedMLX/sam3-mlx/blob/v0.5.1/LICENSE):
 
 - royalty-free, including commercial use;
 - not for military, weapons or other uses barred by trade controls;
@@ -246,7 +246,7 @@ medmlx describe sam3
 
 ## License
 
-Code: [SAM License](https://github.com/MedMLX/sam3-mlx/blob/v0.5.0/LICENSE), with
+Code: [SAM License](https://github.com/MedMLX/sam3-mlx/blob/v0.5.1/LICENSE), with
 MIT-licensed tokenizer code from OpenAI CLIP and open_clip.
-Weights: SAM License. See [third-party notices](https://github.com/MedMLX/sam3-mlx/blob/v0.5.0/THIRD_PARTY_NOTICES.md).
+Weights: SAM License. See [third-party notices](https://github.com/MedMLX/sam3-mlx/blob/v0.5.1/THIRD_PARTY_NOTICES.md).
 Not affiliated with Meta.
