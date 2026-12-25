@@ -162,6 +162,40 @@ and `scores` has shape `(N,)`. `build_sam3_image_model` and
 `compile=True` compiles the image graph with MLX, which can change outputs
 slightly.
 
+**Soft masks for image editors (development version only)**
+
+In an active virtual environment, run `uv pip install -e .` from the root
+of the `sam3-mlx` development checkout. The PyPI release 0.5.1 lacks this
+import, soft masks and prompt reset. Defer prediction until
+`predict_filtered` so the detector runs once. Each block holds FP32
+probabilities in detection order, with shape `(N, 1, height, width)`.
+An empty result yields no blocks.
+
+```python
+import mlx.core as mx
+from sam3_mlx import Sam3Processor, build_sam3_image_model
+
+processor = Sam3Processor(
+    build_sam3_image_model(), mask_batch_bytes=64 * 1024**2
+)
+state = processor.set_image("astronaut.png")
+processor.set_text_prompt("helmet", state, run_grounding=False)
+detections = processor.predict_filtered(state)[0]
+for masks in detections.masks.iter_probabilities():
+    mx.eval(masks)
+    print(masks.shape)
+    del masks
+```
+
+Use `masks > 0.5` inside the loop for binary masks. Set `mask_batch_bytes`
+on `Sam3Processor` to group masks by output size (64 MiB by default).
+Peak memory can be higher, and a single mask can exceed the target.
+Call `processor.reset_all_prompts(state)` before an independent prompt.
+It clears text, points, boxes and results while keeping the image encoding
+and the text cache.
+
+**Interactive prompts**
+
 The interactive head downloads on first use (17 MB from
 [MedMLX/sam3-interactive](https://huggingface.co/MedMLX/sam3-interactive)).
 Use `predict_inst` for pixel coordinates and access to all candidates.

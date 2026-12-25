@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 from sam3_mlx.medmlx import load_model, run
 
 if TYPE_CHECKING:
+    from sam3_mlx.model.sam3_image_processor import Sam3Processor
     from sam3_mlx.model_builder import (
         build_sam3_image_model,
         build_sam3_predictor,
@@ -60,6 +61,7 @@ except PackageNotFoundError:
 
 # Lazy exports keep ``import sam3_mlx`` from loading MLX and the model code.
 _LAZY_EXPORTS = {
+    "Sam3Processor": "sam3_mlx.model.sam3_image_processor",
     "build_sam3_image_model": "sam3_mlx.model_builder",
     "build_sam3_predictor": "sam3_mlx.model_builder",
     "build_sam3_video_model": "sam3_mlx.model_builder",
@@ -68,6 +70,7 @@ _LAZY_EXPORTS = {
 
 __all__ = [
     "Sam3MlxUnsupportedError",
+    "Sam3Processor",
     "build_sam3_image_model",
     "build_sam3_predictor",
     "build_sam3_video_model",

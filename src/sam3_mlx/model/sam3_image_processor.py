@@ -109,16 +109,32 @@ class MaskBatches:
         """Maximum number of masks to resize together."""
         return max(1, self.batch_bytes // (4 * self.height * self.width))
 
-    def __iter__(self) -> Iterator[mx.array]:
-        """Yield Boolean (N, 1, H, W) blocks with upstream FP32 sigmoid rounding."""
+    def _blocks(self) -> Iterator[mx.array]:
+        """Slice the retained queries before expanding them to the input image size."""
         count, in_h, in_w = self.logits.shape
         if count == 0:
             return
         if min(in_h, in_w, self.height, self.width) < 1:
             raise ValueError("Mask grids must have positive height and width")
         for start in range(0, count, self.batch_size):
-            block = self.logits[start : start + self.batch_size, None]
+            yield self.logits[start : start + self.batch_size, None]
+
+    def __iter__(self) -> Iterator[mx.array]:
+        """Yield Boolean (N, 1, H, W) blocks with upstream FP32 sigmoid rounding."""
+        for block in self._blocks():
             yield resize_binary(block, (self.height, self.width), sigmoid=True)
+
+    def iter_probabilities(self) -> Iterator[mx.array]:
+        """Yield FP32 (N, 1, H, W) mask probabilities in detection order.
+
+        Resize logits before applying sigmoid, matching the Boolean mask
+        decision. Each block uses the same grouping as iteration over masks.
+        No detections yield no blocks. Consume one block at a time to avoid
+        retaining a full-resolution float mask for every detection.
+        """
+        for block in self._blocks():
+            # A named intermediate would keep full-size logits alive across yield.
+            yield mx.sigmoid(_upsample_spatial(block.astype(mx.float32), self.height, self.width))
 
     def dense(self) -> mx.array:
         """Assemble the complete Boolean tensor requested by ``Sam3Processor.predict``."""
@@ -717,6 +733,22 @@ class Sam3Processor:
         state.update(edit)
         return state
 
+    def reset_all_prompts(self, state: ProcessorState) -> ProcessorState:
+        """Clear text, geometry and detections in place, keeping the encoded images.
+
+        Use this before an independent prompt on the same image or batch.
+        Caller metadata and the processor's text cache survive the reset.
+        """
+        if "backbone_out" not in state:
+            raise ValueError("Set an image before resetting prompts.")
+        edit = fresh_prompt_state(state)
+        backbone = cast(ProcessorState, edit["backbone_out"])
+        for key in ("language_features", "language_mask"):
+            backbone.pop(key, None)
+        for key in ("geometric_prompt", *_DETECTION_KEYS):
+            edit.pop(key, None)
+        return self._apply_prompt(state, edit, False)
+
     def set_text_prompt(
         self,
         prompt: str,
@@ -856,7 +888,8 @@ class Sam3Processor:
         """Filter detections once, leaving the masks on the model grid until requested.
 
         Returns one result per input image. Iterating each result's ``masks``
-        avoids holding the full stack at original resolution. The input state
+        yields Boolean masks. Use ``masks.iter_probabilities()`` for soft masks
+        from the same detections without another model pass. The input state
         retains its prompts and is not updated with detections.
         """
         outputs = self.predict_raw(state)
