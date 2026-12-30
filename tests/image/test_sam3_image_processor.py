@@ -975,6 +975,70 @@ def test_processor_predict_raw_is_unfiltered_and_predict_materializes() -> None:
     assert len(model.predict_raw_calls) == 2
 
 
+@pytest.mark.parametrize("batch", [False, True])
+def test_reset_prompts_keeps_image_encoding_and_isolates_prompt_state(batch: bool) -> None:
+    model = FakeModel(_three_query_outputs(10.0))
+    processor = Sam3Processor(model, resolution=14)
+    with pytest.raises(ValueError, match="image"):
+        processor.reset_all_prompts({})
+    image = _real_rgb_image(8, 4)
+    state = processor.set_image_batch([image]) if batch else processor.set_image(image)
+    state["request"] = 7
+    processor.set_text_prompt("shoe", state)
+    processor.add_point_prompt([0.5, 0.5], True, state)
+    previous = state.copy()
+    assert processor.reset_all_prompts(state) is state
+    assert state["request"] == 7
+    assert {"geometric_prompt", "boxes", "scores", "masks", "semantic_seg"}.isdisjoint(state)
+    backbone = _state_mapping(state, "backbone_out")
+    assert {"language_features", "language_mask"}.isdisjoint(backbone)
+    assert "language_features" in _language_outputs(previous)
+    with pytest.raises(ValueError, match="prompt"):
+        processor.predict_filtered(state)
+    processor.add_point_prompt([0.4, 0.3], True, state)
+    assert model.backbone.forward_text_calls[-1] == ["visual"]
+    prompt = state["geometric_prompt"]
+    assert isinstance(prompt, Prompt) and prompt.point_embeddings.shape[0] == 1
+    assert len(model.backbone.forward_image_inputs) == 1
+
+
+def test_soft_masks_match_upstream_bilinear_then_sigmoid() -> None:
+    """Include mixed signs so applying sigmoid before resizing changes the answer."""
+    torch = importlib.import_module("torch")
+    grid = np.array([[[-6, 2, 1], [5, -3, 0]]], dtype=np.float32)
+    expected = torch.nn.functional.interpolate(
+        torch.from_numpy(grid[:, None]), size=(5, 7), mode="bilinear", align_corners=False
+    ).sigmoid()
+    batches = image_processor.MaskBatches(mx.array(grid).astype(mx.bfloat16), 5, 7, 1)
+    (block,) = batches.iter_probabilities()
+    assert block.dtype == mx.float32
+    np.testing.assert_allclose(to_numpy(block), expected.numpy(), rtol=0, atol=1e-6)
+
+
+def test_soft_masks_follow_filtered_scores_and_reuse_predictions() -> None:
+    """An app can consume one mask at a time, including an empty selection."""
+    from sam3_mlx import Sam3Processor as PublicProcessor
+
+    model = FakeModel(_three_query_outputs(10.0))
+    processor = PublicProcessor(
+        model, resolution=14, confidence_threshold=0.5, mask_batch_bytes=128
+    )
+    state = _prompted_state(processor, (8, 4))
+    (detections,) = processor.predict_filtered(state)
+    blocks = list(detections.masks.iter_probabilities())
+    assert len(blocks) == 2
+    assert all(block.shape == (1, 1, 4, 8) and block.dtype == mx.float32 for block in blocks)
+    actual = mx.concat(blocks, axis=0)
+    expected = mx.sigmoid(mx.array([2.0, 4.0]))
+    np.testing.assert_allclose(to_numpy(actual[:, 0, 0, 0]), to_numpy(expected))
+    np.testing.assert_array_equal(to_numpy(actual > 0.5), to_numpy(detections.masks.dense()))
+    assert len(model.predict_raw_calls) == 1
+
+    processor.confidence_threshold = 1.0
+    (empty,) = processor.predict_filtered(state)
+    assert list(empty.masks.iter_probabilities()) == []
+
+
 def test_single_image_results_match_a_batch_of_one() -> None:
     """The single-image state unwraps the same per-image results a batch state lists."""
     model = FakeModel(_three_query_outputs(10.0))
@@ -1017,16 +1081,23 @@ def test_large_mask_groups_preserve_resize_sigmoid_decisions(dtype: mx.Dtype) ->
 
 
 @pytest.mark.parametrize("size", [(1, 1), (3, 7), (29, 41)])
-def test_mask_batches_keep_pixel_order_on_strided_grids(size: tuple[int, int]) -> None:
+@pytest.mark.parametrize("dtype", [mx.float32, mx.bfloat16])
+def test_mask_batches_keep_pixel_order_on_strided_grids(
+    size: tuple[int, int], dtype: mx.Dtype
+) -> None:
     """Exercise both reductions and expansion with zero ties and reversed source columns."""
     from sam3_mlx.model.data_misc import interpolate
 
     grid = np.arange(3 * 11 * 17, dtype=np.float32).reshape(3, 11, 17)
-    logits = mx.array((grid % 5 - 2) * 1e-7)[:, ::2, ::-1]
-    expected = mx.sigmoid(interpolate(logits[:, None], size)) > 0.5
+    logits = mx.array((grid % 5 - 2) * 1e-7, dtype=dtype)[:, ::2, ::-1]
+    probabilities = mx.sigmoid(interpolate(logits[:, None].astype(mx.float32), size))
+    expected = probabilities > 0.5
     batches = image_processor.MaskBatches(logits, *size, batch_bytes=8 * size[0] * size[1])
     actual = mx.concat(list(batches), axis=0)
     np.testing.assert_array_equal(to_numpy(actual), to_numpy(expected))
+    soft = mx.concat(list(batches.iter_probabilities()), axis=0)
+    np.testing.assert_allclose(to_numpy(soft), to_numpy(probabilities))
+    np.testing.assert_array_equal(to_numpy(soft > 0.5), to_numpy(actual))
 
 
 def test_nonempty_prediction_requires_a_valid_mask_grid() -> None:

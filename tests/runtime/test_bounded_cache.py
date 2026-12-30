@@ -8,6 +8,24 @@ from hypothesis import strategies as st
 from sam3_mlx.mlx_runtime import evaluate_boundary, to_numpy
 from sam3_mlx.model.bounded_cache import BoundedLRUCache
 from sam3_mlx.model.position_encoding import PositionEmbeddingSine
+from sam3_mlx.model.sam3_image_processor import MaskBatches
+
+
+def test_soft_mask_iterator_releases_resized_logits_while_paused() -> None:
+    """Only the caller should own a full-resolution buffer after evaluating a block."""
+    logits = mx.ones((2, 8, 16), dtype=mx.float32)
+    evaluate_boundary(logits)
+    side = 1024
+    batches = MaskBatches(logits, side, side, batch_bytes=4 * side * side)
+    blocks = batches.iter_probabilities()
+    gc.collect()
+    before = mx.get_active_memory()
+    block = next(blocks)
+    evaluate_boundary(block)
+    assert mx.get_active_memory() - before < 2 * block.nbytes
+    del block
+    gc.collect()
+    assert mx.get_active_memory() - before < batches.batch_bytes
 
 
 def test_bounded_lru_cache_evicts_least_recently_used() -> None:
