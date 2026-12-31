@@ -28,7 +28,7 @@ from sam3_mlx.model.bounded_cache import BoundedLRUCache
 from sam3_mlx.model.box_ops import box_cxcywh_to_xyxy
 from sam3_mlx.model.data_misc import FindStage, interpolate, resize_binary, upsample_weights_1d
 from sam3_mlx.model.geometry_encoders import Prompt
-from sam3_mlx.model.io_utils import EIGHT_BIT_HINT, open_rgb_image, reject_high_bit_depth
+from sam3_mlx.model.io_utils import EIGHT_BIT_HINT, open_rgb_image, single_rgb_image
 from sam3_mlx.model.prompt_state import (
     PointInput,
     PointLabels,
@@ -413,8 +413,7 @@ def _as_pil_rgb_image(image: object) -> Image.Image:
     [0, 255] are rejected rather than clipped.
     """
     if isinstance(image, Image.Image):
-        reject_high_bit_depth(image, source="The image")
-        return image if image.mode == "RGB" else image.convert("RGB")
+        return single_rgb_image(image, source="The image")
     if isinstance(image, (str, os.PathLike)):
         return open_rgb_image(os.fspath(image))
     if isinstance(image, np.ndarray):

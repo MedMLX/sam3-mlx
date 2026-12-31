@@ -73,12 +73,12 @@ def test_forward_text_encodes_every_prompt_in_the_batch() -> None:
     )
     backbone = SAM3VLBackbone(_TinyVisualBackbone(), encoder)
 
-    output = backbone.forward_text(["a dog", "a photo of a dog"])
+    output = backbone.forward_text(["a dog", "a small brown dog"])
     evaluate_boundary(output)
 
     assert set(output) == {"language_features", "language_mask"}
     assert output["language_features"].shape == (6, 2, 4)
-    tokens = tokenizer(["a dog", "a photo of a dog"], context_length=6)
+    tokens = tokenizer(["a dog", "a small brown dog"], context_length=6)
     assert mx.array_equal(output["language_mask"], tokens == 0).item()
     assert output["language_mask"].tolist() == [
         [False] * 4 + [True] * 2,

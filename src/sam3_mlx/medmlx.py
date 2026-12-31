@@ -99,7 +99,12 @@ def _load_input_image(
         MissingDependencyError: A video file without the OpenCV extra.
     """
     from sam3_mlx import Sam3MlxUnsupportedError
-    from sam3_mlx.model.io_utils import LazyImageFolderFrames, load_video_frames, open_rgb_image
+    from sam3_mlx.model.io_utils import (
+        EndOfVideo,
+        LazyImageFolderFrames,
+        load_video_frames,
+        open_rgb_image,
+    )
 
     try:
         if not video:
@@ -122,7 +127,7 @@ def _load_input_image(
             extra="video",
             hint="Install sam3-mlx[video], or pass a folder of image frames.",
         ) from error
-    except (OSError, ValueError, RuntimeError) as error:
+    except (OSError, ValueError, RuntimeError, EndOfVideo) as error:
         kind = "video_path" if video else "image_path"
         raise InvalidInputError(f"Cannot read {kind} {path}: {error}") from error
     if frame is None:

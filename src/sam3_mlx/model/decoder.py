@@ -15,7 +15,6 @@ from collections.abc import Callable
 import mlx.core as mx
 from mlx import nn
 
-from sam3_mlx.model.bounded_cache import BoundedLRUCache, weak_method
 from sam3_mlx.model.box_ops import box_cxcywh_to_xyxy
 from sam3_mlx.model.model_misc import (
     MLP,
@@ -104,7 +103,7 @@ class TransformerDecoder(nn.Module):
 
     Boxes are normalized (cx, cy, w, h) in [0, 1]. Each layer refines the boxes
     with ``bbox_embed`` applied to its normalized output; the presence token
-    yields one image-level logit per layer.
+    yields the final image-level logit.
 
     Args:
         d_model: Feature width.
@@ -144,18 +143,6 @@ class TransformerDecoder(nn.Module):
         self.query_embed.weight = mx.random.normal(
             shape=self.query_embed.weight.shape, scale=1.0, loc=0.0, dtype=mx.float32
         )
-        self.compile_inference = True
-        self._compiled_forward: BoundedLRUCache[
-            tuple[object, ...],
-            Callable[
-                [mx.array, mx.array, mx.array, mx.array, mx.array],
-                tuple[mx.array, mx.array, mx.array, mx.array],
-            ],
-        ] = BoundedLRUCache(maxsize=8)
-
-    def clear_compiled(self) -> None:
-        """Drop all cached ``mx.compile`` decoder graphs."""
-        self._compiled_forward.clear()
 
     def _get_rpb_matrix(
         self, reference_boxes: mx.array, coords_h: mx.array, coords_w: mx.array
@@ -189,7 +176,6 @@ class TransformerDecoder(nn.Module):
         memory_text: mx.array,
         text_attention_mask: mx.array,
         feat_size: tuple[int, int],
-        return_intermediate: bool = True,
     ) -> tuple[mx.array, mx.array, mx.array, mx.array]:
         """Decode ``tgt`` queries ``(B, nq, C)`` against image ``memory`` ``(B, H*W, C)``.
 
@@ -197,78 +183,11 @@ class TransformerDecoder(nn.Module):
         grid. ``memory_text`` ``(L, B, C)`` and ``text_attention_mask`` ``(B, L)``
         (True at padding) feed text cross-attention. The boxes start from the
         learned reference points through a sigmoid.
-        ``return_intermediate=False`` keeps only the final layer in each output
-        stack, including the reference boxes entering its final refinement.
 
-        Returns:
-            ``(hs, reference_boxes, presence_logits, presence_feats)``:
-
-            - ``hs``: layer outputs after the output norm, ``(num_layers, B, nq, C)``.
-            - ``reference_boxes``: the boxes each layer started from,
-              ``(num_layers, B, nq, 4)``; the caller applies the box head to
-              ``hs`` and these references to get each layer's refined boxes (the
-              last refinement is not appended).
-            - ``presence_logits``: ``(num_layers, B, 1)``.
-            - ``presence_feats``: final presence-token features ``(B, 1, C)``.
+        Return the last layer's normalized queries, reference boxes entering
+        the final refinement and presence logits with a singleton layer axis,
+        followed by the final presence-token features.
         """
-        if not self.compile_inference:
-            return self._forward_eager(
-                tgt, memory, pos, memory_text, text_attention_mask,
-                feat_size=feat_size, return_intermediate=return_intermediate,
-            )
-        key = (
-            tgt.dtype,
-            tgt.shape,
-            memory.dtype,
-            memory.shape,
-            pos.dtype,
-            pos.shape,
-            memory_text.dtype,
-            memory_text.shape,
-            text_attention_mask.dtype,
-            text_attention_mask.shape,
-            feat_size,
-            bool(return_intermediate),
-        )
-        compiled = self._compiled_forward.get(key)
-        if compiled is None:
-            bound_feat_size = feat_size
-            bound_return_intermediate = bool(return_intermediate)
-
-            def _run(
-                target: TransformerDecoder,
-                t: mx.array,
-                m: mx.array,
-                p: mx.array,
-                mt: mx.array,
-                tm: mx.array,
-            ) -> tuple[mx.array, mx.array, mx.array, mx.array]:
-                return target._forward_eager(
-                    t,
-                    m,
-                    p,
-                    mt,
-                    tm,
-                    feat_size=bound_feat_size,
-                    return_intermediate=bound_return_intermediate,
-                )
-
-            compiled = mx.compile(weak_method(self, _run), inputs=self.state)
-            self._compiled_forward[key] = compiled
-        return compiled(tgt, memory, pos, memory_text, text_attention_mask)
-
-    def _forward_eager(
-        self,
-        tgt: mx.array,
-        memory: mx.array,
-        pos: mx.array,
-        memory_text: mx.array,
-        text_attention_mask: mx.array,
-        *,
-        feat_size: tuple[int, int],
-        return_intermediate: bool = True,
-    ) -> tuple[mx.array, mx.array, mx.array, mx.array]:
-        """Run decoder layers without graph compilation."""
         bs = tgt.shape[0]
         reference_boxes = mx.sigmoid(
             mx.tile(self.reference_points.weight[None], (bs, 1, 1))
@@ -282,9 +201,6 @@ class TransformerDecoder(nn.Module):
         coords_h = mx.arange(0, height, dtype=mx.float32) / height
         coords_w = mx.arange(0, width, dtype=mx.float32) / width
 
-        intermediate: list[mx.array] = []
-        intermediate_ref_boxes = [reference_boxes]
-        intermediate_presence_logits: list[mx.array] = []
         output = tgt
         normed_output = tgt
         for layer_idx, layer in enumerate(self.layers):
@@ -305,27 +221,9 @@ class TransformerDecoder(nn.Module):
             if layer_idx != len(self.layers) - 1:
                 delta_unsig = self.bbox_embed(normed_output)
                 reference_boxes = mx.sigmoid(delta_unsig + inverse_sigmoid(reference_boxes))
-                if return_intermediate:
-                    intermediate_ref_boxes.append(reference_boxes)
 
-            if return_intermediate:
-                intermediate.append(normed_output)
-                intermediate_presence_logits.append(
-                    self.presence_token_head(
-                        self.presence_token_out_norm(presence)
-                    ).squeeze(-1)
-                )
-
-        if not return_intermediate:
-            logits = self.presence_token_head(self.presence_token_out_norm(presence)).squeeze(-1)
-            return normed_output[None], reference_boxes[None], logits[None], presence
-
-        return (
-            mx.stack(intermediate),
-            mx.stack(intermediate_ref_boxes),
-            mx.stack(intermediate_presence_logits),
-            presence,
-        )
+        logits = self.presence_token_head(self.presence_token_out_norm(presence)).squeeze(-1)
+        return normed_output[None], reference_boxes[None], logits[None], presence
 
 
 def _log_scale(deltas: mx.array) -> mx.array:

@@ -28,7 +28,7 @@ from threading import Lock
 from typing import TYPE_CHECKING, Protocol
 
 from medmlx_core.images import exceeds_8_bits
-from PIL import Image
+from PIL import Image, ImageOps
 
 from sam3_mlx import Sam3MlxUnsupportedError
 from sam3_mlx.model.bounded_cache import BoundedLRUCache
@@ -80,13 +80,17 @@ EIGHT_BIT_HINT = (
 )
 
 
-def reject_high_bit_depth(image: Image.Image, *, source: str) -> None:
+def single_rgb_image(image: Image.Image, *, source: str) -> Image.Image:
     """Reject high-depth samples before Pillow reduces color channels to 8 bits."""
+    if getattr(image, "n_frames", 1) > 1:
+        raise ValueError(f"{source} must contain a single image. Split frames into a folder.")
     if exceeds_8_bits(image):
         raise ValueError(
             f"{source} is a high-bit-depth image (Pillow mode {image.mode}); "
             f"{EIGHT_BIT_HINT}."
         )
+    oriented = ImageOps.exif_transpose(image)
+    return oriented if oriented.mode == "RGB" else oriented.convert("RGB")
 
 
 def open_rgb_image(path: str | os.PathLike[str]) -> Image.Image:
@@ -94,11 +98,10 @@ def open_rgb_image(path: str | os.PathLike[str]) -> Image.Image:
 
     Raises:
         OSError: If Pillow cannot open or decode the file.
-        ValueError: For a high-bit-depth image.
+        ValueError: For a high-bit-depth or multi-frame image.
     """
     with Image.open(path) as image:
-        reject_high_bit_depth(image, source=str(path))
-        return image.convert("RGB")
+        return single_rgb_image(image, source=str(path))
 
 
 @dataclass(frozen=True)
@@ -194,10 +197,14 @@ class LazyImageFolderFrames:
             self._cache.clear()
 
 
+class EndOfVideo(IndexError):
+    """A sequential decode reached the end before the declared frame count."""
+
+
 class LazyVideoFileFrames:
     """Indexed OpenCV video reader with a bounded RGB frame cache.
 
-    ``len`` is the container-declared frame count. A cache miss reads directly when
+    ``len`` uses the container count until an early end of stream. A miss reads directly when
     the capture is already positioned at the requested frame; other misses seek with
     ``CAP_PROP_POS_FRAMES``, whose accuracy depends on the codec. Frame 0 is decoded
     at construction to validate the file and fix the frame size.
@@ -239,6 +246,7 @@ class LazyVideoFileFrames:
             if not isfinite(length) or length < 1:
                 raise ValueError(f"Video declares no usable frames: {self.path}")
             self._length = int(length)
+            self._last_decoded = 0
             first = self._decode(0)
             self.orig_height = first.height
             self.orig_width = first.width
@@ -247,7 +255,7 @@ class LazyVideoFileFrames:
             cleanup.pop_all()
 
     def __len__(self) -> int:
-        """Return the frame count declared by the container."""
+        """Return the declared frame count, corrected at an early end of stream."""
         return self._length
 
     def __getitem__(self, index: int) -> Image.Image:
@@ -274,6 +282,7 @@ class LazyVideoFileFrames:
                     f"expected {self.orig_width}x{self.orig_height}: {self.path}"
                 )
             self._cache[index] = frame
+            self._last_decoded = max(index, self._last_decoded)
             self._next_decode_index = index + 1
             return frame
 
@@ -281,7 +290,8 @@ class LazyVideoFileFrames:
         """Seek to ``index`` unless the capture is already there, then decode it as RGB."""
         import cv2
 
-        if self._next_decode_index != index and not self._capture.set(
+        sequential = self._next_decode_index == index
+        if not sequential and not self._capture.set(
             cv2.CAP_PROP_POS_FRAMES, index
         ):
             self._next_decode_index = None
@@ -289,6 +299,13 @@ class LazyVideoFileFrames:
         # A failed read or a rejected frame leaves the capture position unknown.
         self._next_decode_index = None
         success, frame_bgr = self._capture.read()
+        if not success and sequential:
+            # A decoder can fail transiently. Retry the same frame, never the next.
+            if self._capture.set(cv2.CAP_PROP_POS_FRAMES, index):
+                success, frame_bgr = self._capture.read()
+            if not success and index > self._last_decoded:
+                self._length = index
+                raise EndOfVideo(f"Video ended before frame {index}: {self.path}")
         if not success:
             raise RuntimeError(f"Could not decode frame {index} from video: {self.path}")
         return Image.fromarray(cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB))
@@ -357,8 +374,7 @@ def _load_pil_sequence(images: Sequence[object]) -> VideoFrames:
     for index, image in enumerate(images):
         if not isinstance(image, Image.Image):
             raise TypeError("Image sequences must contain only PIL images.")
-        reject_high_bit_depth(image, source=f"PIL image {index}")
-        frames.append(image.convert("RGB"))
+        frames.append(single_rgb_image(image, source=f"PIL image {index}"))
     width, height = frames[0].size
     for index, frame in enumerate(frames[1:], start=1):
         if frame.size != (width, height):
@@ -370,18 +386,15 @@ def _load_pil_sequence(images: Sequence[object]) -> VideoFrames:
 
 
 def sort_frame_paths(frame_paths: list[Path]) -> list[Path]:
-    """Sort by integer file stem, or in natural stem order if any stem is not an integer.
+    """Sort by natural stem order, including grouped numbers like ``1_10``.
 
     Natural order compares digit runs as numbers, so ``slice_2`` precedes ``slice_10``.
     Break ties by file name so the frame index never depends on directory order.
     """
-    try:
-        return sorted(frame_paths, key=lambda path: (int(path.stem), path.name))
-    except ValueError:
-        return sorted(
-            frame_paths,
-            key=lambda path: (
-                [int(part) if part.isdecimal() else part for part in re.split(r"(\d+)", path.stem)],
-                path.name,
-            ),
-        )
+    return sorted(
+        frame_paths,
+        key=lambda path: (
+            [int(part) if part.isdecimal() else part for part in re.split(r"(\d+)", path.stem)],
+            path.name,
+        ),
+    )

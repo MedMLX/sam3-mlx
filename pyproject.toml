@@ -37,7 +37,6 @@ keywords = [
 ]
 dependencies = [
     "ftfy>=6.3.1",
-    "huggingface-hub>=1.1.6",
     "medmlx-core>=0.3.14,<0.4",
     "mlx>=0.32.5,<0.34; platform_system == 'Darwin' and platform_machine == 'arm64'",
     "numpy>=2.3.5",
@@ -79,7 +78,6 @@ only-include = [
     "LICENSE",
     "THIRD_PARTY_NOTICES.md",
 ]
-exclude = []
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -117,6 +115,7 @@ ban-relative-imports = "all"
 
 [dependency-groups]
 dev = [
+    "huggingface-hub>=1.33",
     "hypothesis>=6.167.0",
     "pyright==1.1.414",
     "pytest>=9.1.1",

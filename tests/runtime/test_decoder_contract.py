@@ -71,7 +71,7 @@ def test_decoder_layer_cross_attention_mask_is_batch_first_with_presence_row() -
 
 
 def test_final_decoder_output_preserves_refinement_references() -> None:
-    """Keep final queries, entering boxes and presence equal to the diagnostic layer stack."""
+    """The final box head outside the decoder must receive exactly two earlier refinements."""
     from sam3_mlx.model.decoder import TransformerDecoder
 
     mx.random.seed(975)
@@ -89,8 +89,10 @@ def test_final_decoder_output_preserves_refinement_references() -> None:
         mx.random.normal((4, 2, 8)),
         mx.zeros((2, 4), dtype=mx.bool_),
     )
-    full = decoder(*arguments, feat_size=(2, 3))
-    final = decoder(*arguments, feat_size=(2, 3), return_intermediate=False)
-    for index in range(3):
-        np.testing.assert_array_equal(to_numpy(final[index][0]), to_numpy(full[index][-1]))
-    np.testing.assert_array_equal(to_numpy(final[3]), to_numpy(full[3]))
+    decoder.reference_points.weight = mx.zeros_like(decoder.reference_points.weight)
+    head = decoder.bbox_embed.layers[-1]
+    head.weight = mx.zeros_like(head.weight)
+    head.bias = mx.full((4,), 0.25)
+    _, references, _, _ = decoder(*arguments, feat_size=(2, 3))
+    # Each update adds 0.25 in logit space. Layer three receives sigmoid(0.5).
+    np.testing.assert_allclose(to_numpy(references), 1 / (1 + np.exp(-0.5)), atol=1e-6)

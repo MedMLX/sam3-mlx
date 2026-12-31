@@ -16,7 +16,6 @@ import mlx.core as mx
 from mlx import nn
 
 from sam3_mlx.mlx_runtime import evaluate_boundary
-from sam3_mlx.model.bounded_cache import BoundedLRUCache, weak_method
 from sam3_mlx.model.model_misc import MLP, MultiheadAttention, relu
 
 
@@ -108,28 +107,30 @@ class UniversalSegmentationHead(nn.Module):
         self.cross_attn_norm = nn.LayerNorm(hidden_dim)
         self.semantic_seg_head = nn.Conv2d(hidden_dim, 1, kernel_size=1)
         self.instance_seg_head = nn.Conv2d(hidden_dim, hidden_dim, kernel_size=1)
-        self.compile_inference = True
-        self._compiled_forward: BoundedLRUCache[
-            tuple[object, ...], Callable[..., dict[str, mx.array]]
-        ] = BoundedLRUCache(maxsize=8)
 
-    def clear_compiled(self) -> None:
-        """Drop all cached ``mx.compile`` segmentation-head graphs."""
-        self._compiled_forward.clear()
-
-    def _forward_eager(
+    def __call__(
         self,
+        backbone_feats: list[mx.array],
         obj_queries: mx.array,
         image_ids: mx.array,
         encoder_hidden_states: mx.array,
         prompt: mx.array,
         prompt_mask: mx.array,
-        *backbone_feats: mx.array,
         staged: bool = False,
     ) -> dict[str, mx.array]:
-        """Run the segmentation head; ``staged`` evaluates the pixel decoder level by level.
+        """Predict instance masks for the last decoder layer and a semantic map.
 
-        The compiled path traces this function with ``staged`` off.
+        ``backbone_feats`` are NCHW levels from highest to lowest resolution;
+        rows ``image_ids`` are taken when the backbone batch has more than one
+        image. ``obj_queries`` is ``(L, B, Q, C)`` (decoder outputs per layer).
+        ``encoder_hidden_states`` is the encoder memory ``(B, H*W, C)`` on the
+        grid of the last backbone level, ``prompt`` the text tokens ``(L, B, C)``
+        and ``prompt_mask`` ``(B, L)``, True at padding. ``staged`` applies to the
+        uncompiled path only and lowers peak memory without changing the operations.
+
+        Returns:
+            ``pred_masks`` ``(B, Q, H, W)`` and ``semantic_seg`` ``(B, 1, H, W)``
+            logits at the resolution of the first backbone level.
         """
         prompt = mx.transpose(prompt, (1, 0, 2))
         attended = self.cross_attend_prompt(
@@ -158,63 +159,3 @@ class UniversalSegmentationHead(nn.Module):
                 self.semantic_seg_head(pixel_embed), (0, 3, 1, 2)
             ),
         }
-
-    def __call__(
-        self,
-        backbone_feats: list[mx.array],
-        obj_queries: mx.array,
-        image_ids: mx.array,
-        encoder_hidden_states: mx.array,
-        prompt: mx.array,
-        prompt_mask: mx.array,
-        staged: bool = False,
-    ) -> dict[str, mx.array]:
-        """Predict instance masks for the last decoder layer and a semantic map.
-
-        ``backbone_feats`` are NCHW levels from highest to lowest resolution;
-        rows ``image_ids`` are taken when the backbone batch has more than one
-        image. ``obj_queries`` is ``(L, B, Q, C)`` (decoder outputs per layer).
-        ``encoder_hidden_states`` is the encoder memory ``(B, H*W, C)`` on the
-        grid of the last backbone level, ``prompt`` the text tokens ``(L, B, C)``
-        and ``prompt_mask`` ``(B, L)``, True at padding. ``staged`` applies to the
-        uncompiled path only and lowers peak memory without changing the operations.
-
-        Returns:
-            ``pred_masks`` ``(B, Q, H, W)`` and ``semantic_seg`` ``(B, 1, H, W)``
-            logits at the resolution of the first backbone level.
-        """
-        if not self.compile_inference:
-            return self._forward_eager(
-                obj_queries,
-                image_ids,
-                encoder_hidden_states,
-                prompt,
-                prompt_mask,
-                *backbone_feats,
-                staged=staged,
-            )
-        key = (
-            tuple((feat.dtype, feat.shape) for feat in backbone_feats),
-            obj_queries.dtype,
-            obj_queries.shape,
-            image_ids.dtype,
-            image_ids.shape,
-            encoder_hidden_states.dtype,
-            encoder_hidden_states.shape,
-            prompt.dtype,
-            prompt.shape,
-            prompt_mask.dtype,
-            prompt_mask.shape,
-        )
-        compiled = self._compiled_forward.get(key)
-        if compiled is None:
-            compiled = mx.compile(weak_method(self, type(self)._forward_eager), inputs=self.state)
-            self._compiled_forward[key] = compiled
-        return compiled(
-            obj_queries,
-            image_ids,
-            encoder_hidden_states,
-            prompt,
-            prompt_mask,
-            *backbone_feats,
-        )

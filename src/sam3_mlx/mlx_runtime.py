@@ -10,17 +10,6 @@ from medmlx_core.typing import ArrayTree, MlxRuntime
 from numpy.typing import DTypeLike, NDArray
 
 
-def mlx_array(
-    value: mx.array | NDArray[np.generic], dtype: mx.Dtype | None = None
-) -> mx.array:
-    """Construct an MLX array from MLX or NumPy data through NumPy's DLPack API."""
-
-    if isinstance(value, np.ndarray):
-        # NumPy arrays implement DLPack; MLX's constructor stub omits ndarray.
-        return mx.array(cast("mx.DLPackCompatible", value), dtype=dtype)
-    return mx.array(value, dtype=dtype)
-
-
 def scalar_int(value: mx.array) -> int:
     """Read a real MLX scalar as an integer at an explicit sync boundary."""
 

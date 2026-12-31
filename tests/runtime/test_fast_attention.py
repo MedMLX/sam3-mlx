@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 from numpy.typing import NDArray
 
-from sam3_mlx.mlx_runtime import mlx_array, to_numpy
+from sam3_mlx.mlx_runtime import to_numpy
 from sam3_mlx.model.model_misc import MultiheadAttention
 from sam3_mlx.precision_layers import attention
 
@@ -172,7 +172,7 @@ def test_head_dim_32_matches_reference(mask_kind: str) -> None:
         keep = np.ones((2, 1, 1, 56), dtype=np.bool_)
         keep[0, ..., 50:] = False
         keep[1, ..., :7] = False
-        mask = mlx_array(keep)
+        mask = mx.array(keep.tolist())
         bias = np.where(keep, np.float32(0), np.float32(-np.inf))
     else:
         bias = rng.standard_normal((2, 4, 40, 56)).astype(np.float32)

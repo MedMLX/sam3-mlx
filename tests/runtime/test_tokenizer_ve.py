@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import mlx.core as mx
+import pytest
 
 from sam3_mlx.model.tokenizer_ve import SimpleTokenizer
 from sam3_mlx.model_builder import default_bpe_path
@@ -25,7 +26,8 @@ def test_tokenizer_cleans_pads_and_truncates_rows() -> None:
         [SOT, 14610, EOT, 0, 0, 0, 0, 0],
     ]
     # Over-long rows are truncated and still end with the end-of-text token.
-    assert tokenizer(["one two three four five six"], context_length=4).tolist() == [
-        [SOT, 637, 1237, EOT]
-    ]
-    assert tokenizer(["x"], context_length=1).tolist() == [[EOT]]
+    with pytest.warns(UserWarning, match="truncated"):
+        tokens = tokenizer(["one two three four five six"], context_length=4)
+    assert tokens.tolist() == [[SOT, 637, 1237, EOT]]
+    with pytest.warns(UserWarning, match="truncated"):
+        assert tokenizer(["x"], context_length=1).tolist() == [[EOT]]

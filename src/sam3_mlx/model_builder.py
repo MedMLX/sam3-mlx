@@ -27,7 +27,6 @@ from sam3_mlx.model.sam3_video_inference import Sam3VideoInference
 from sam3_mlx.model_components import (
     create_dot_product_scoring,
     create_geometry_encoder,
-    create_sam3_model,
     create_sam3_transformer,
     create_segmentation_head,
     create_text_encoder,
@@ -99,13 +98,10 @@ def _assemble_sam3_image_components(
     inst_interactive_predictor = (
         SAM3InteractiveImagePredictor() if enable_inst_interactivity else None
     )
-    transformer.encoder.compile_inference = compile
-    transformer.decoder.compile_inference = compile
-    segmentation_head.compile_inference = compile
     input_geometry_encoder.compile_inference = compile
     if inst_interactive_predictor is not None:
         inst_interactive_predictor.model.sam_mask_decoder.compile_inference = compile
-    return create_sam3_model(
+    return Sam3Image(
         backbone,
         transformer,
         input_geometry_encoder,

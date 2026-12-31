@@ -229,6 +229,8 @@ def _install_indexed_fake_cv2(
                 self.failed_read = True
                 self.position += 1
                 return False, None
+            if self.position >= len(decoded):
+                return False, None
             frame = decoded[self.position]
             self.position += 1
             return True, frame
@@ -275,12 +277,10 @@ def test_indexed_video_reseeks_after_a_failed_read(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A failed frame read must not make the next retry consume the following frame."""
-    decoded = [np.asarray(_real_frame((4, 3), index * 10)) for index in range(3)]
+    decoded = [np.full((3, 4, 3), index, dtype=np.uint8) for index in range(3)]
     captures = _install_indexed_fake_cv2(monkeypatch, decoded, fail_read_once_at=1)
     frames = LazyVideoFileFrames(tmp_path / "video.mp4")
     try:
-        with pytest.raises(RuntimeError):
-            frames[1]
         np.testing.assert_array_equal(to_numpy(frames[1]), decoded[1])
         np.testing.assert_array_equal(to_numpy(frames[2]), decoded[2])
         assert captures[0].seeks == [0, 1]
@@ -334,9 +334,9 @@ def test_indexed_video_rejects_invalid_reads_without_caching_the_frame(
     failure: str,
 ) -> None:
     """Failed seeks or inconsistent dimensions never populate the frame cache."""
-    decoded = [np.asarray(_real_frame((4, 3), index * 10)) for index in range(3)]
+    decoded = [np.full((3, 4, 3), index, dtype=np.uint8) for index in range(3)]
     if failure == "dimensions":
-        decoded[2] = np.asarray(_real_frame((8, 6), 20))
+        decoded[2] = np.zeros((6, 8, 3), dtype=np.uint8)
     captures = _install_indexed_fake_cv2(
         monkeypatch, decoded, reject_seek_at=2 if failure == "seek" else None
     )
@@ -395,3 +395,46 @@ def test_indexed_video_takes_its_size_from_the_first_frame(
         assert (frames.orig_height, frames.orig_width) == (3, 4)
     finally:
         frames.close()
+
+
+def test_grouped_frame_names_sort_by_each_number() -> None:
+    paths = [Path(f"{group}_{frame}.png") for group in (1, 2) for frame in (1, 2, 10)]
+    assert sort_frame_paths(paths[::-1]) == paths
+
+
+def test_single_frame_uses_exif_orientation_and_rejects_stacks(tmp_path: Path) -> None:
+    pixels = np.arange(36, dtype=np.uint8).reshape(3, 4, 3)
+    image = Image.fromarray(pixels)
+    stack = tmp_path / "stack.tif"
+    image.save(stack, save_all=True, append_images=[image])
+    with pytest.raises(ValueError, match="single"):
+        load_video_frames(stack)
+    exif = Image.Exif()
+    exif[274] = 6
+    path = tmp_path / "frame.png"
+    image.save(path, exif=exif)
+    frame = load_video_frames(path)[0]
+    np.testing.assert_array_equal(np.asarray(frame), np.rot90(pixels, -1))
+
+
+def test_overreported_count_preserves_backward_pass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from sam3_mlx import build_sam3_predictor
+    from tests.api._stubs import FakeImageProcessor, StubImageModel
+
+    path = tmp_path / "video.mp4"
+    path.touch()
+    frames = [np.full((480, 640, 3), i, dtype=np.uint8) for i in range(5)]
+    _install_indexed_fake_cv2(monkeypatch, frames, reported_length=8)
+    monkeypatch.setattr("sam3_mlx.model.sam3_video_inference.Sam3Processor", FakeImageProcessor)
+    predictor = build_sam3_predictor(image_model=StubImageModel(), resolution=14)
+    session = predictor.start_session(str(path))["session_id"]
+    try:
+        predictor.add_prompt(session, frame_idx=2, text="object")
+        for _ in range(2):
+            assert [f["frame_index"] for f in predictor.propagate_in_video(session)] == [
+                2, 3, 4, 1, 0,
+            ]
+    finally:
+        predictor.close_session(session, run_gc_collect=False)

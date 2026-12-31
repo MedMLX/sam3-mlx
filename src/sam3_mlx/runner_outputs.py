@@ -80,13 +80,18 @@ def _output_lock(directory: Path) -> Generator[None]:
     """Prevent another runner from interleaving the mask and metadata replacements."""
     import fcntl
 
-    directory.mkdir(parents=True, exist_ok=True)
-    descriptor = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+        descriptor = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+    except OSError as error:
+        raise InvalidInputError(f"Cannot open output directory {directory}: {error}") from error
     try:
         try:
             fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as error:
             raise InvalidInputError(f"Another run is writing to {directory}") from error
+        except OSError as error:
+            raise InvalidInputError(f"Cannot lock output directory {directory}: {error}") from error
         yield
     finally:
         os.close(descriptor)

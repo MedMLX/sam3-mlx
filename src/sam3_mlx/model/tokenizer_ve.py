@@ -12,6 +12,7 @@ import gzip
 import html
 import io
 import os
+import warnings
 from functools import lru_cache
 
 import ftfy
@@ -170,6 +171,10 @@ class SimpleTokenizer:
         for text in texts:
             tokens = [self.sot_token_id, *self.encode(text), self.eot_token_id]
             if len(tokens) > context_length:
+                warnings.warn(
+                    f"SAM 3 prompt truncated to {context_length} tokens including special tokens.",
+                    stacklevel=2,
+                )
                 tokens = tokens[:context_length]
                 tokens[-1] = self.eot_token_id
             rows.append(tokens + [0] * (context_length - len(tokens)))

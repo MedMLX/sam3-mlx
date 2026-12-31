@@ -28,7 +28,7 @@ import numpy as np
 from mlx import nn
 
 from sam3_mlx.mlx_runtime import evaluate_boundary
-from sam3_mlx.model.bounded_cache import weak_method
+from sam3_mlx.model.bounded_cache import BoundedLRUCache, weak_method
 from sam3_mlx.model.box_ops import box_cxcywh_to_xyxy
 from sam3_mlx.model.data_misc import FindStage
 from sam3_mlx.model.geometry_encoders import Prompt, SequenceGeometryEncoder
@@ -66,9 +66,8 @@ class _Decoder(Protocol):
         memory_text: mx.array,
         text_attention_mask: mx.array,
         feat_size: tuple[int, int],
-        return_intermediate: bool = True,
     ) -> tuple[mx.array, mx.array, mx.array, mx.array]:
-        """Return per-layer queries, reference boxes, presence logits and presence features."""
+        """Return final queries, reference boxes, presence logits and presence features."""
         ...
 
 
@@ -151,10 +150,10 @@ class Sam3Image(nn.Module):
         self.dot_prod_scoring = dot_prod_scoring
         self.inst_interactive_predictor = inst_interactive_predictor
         self.compile_grounding = bool(compile_grounding)
-        self._compiled_predict_raw: dict[
+        self._compiled_predict_raw: BoundedLRUCache[
             tuple[object, ...],
             Callable[..., RawPrediction],
-        ] = {}
+        ] = BoundedLRUCache(maxsize=8)
 
     def clear_compiled_grounding(self) -> None:
         """Drop every cached ``mx.compile`` grounding graph."""
@@ -203,7 +202,6 @@ class Sam3Image(nn.Module):
             memory_text=prompt,
             text_attention_mask=prompt_mask,
             feat_size=feat_size,
-            return_intermediate=False,
         )
         if staged:
             evaluate_boundary(hs, reference_boxes, presence_logits)

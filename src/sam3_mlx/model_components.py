@@ -24,8 +24,6 @@ from sam3_mlx.model.model_misc import (
 )
 from sam3_mlx.model.necks import Sam3DualViTDetNeck
 from sam3_mlx.model.position_encoding import PositionEmbeddingSine
-from sam3_mlx.model.sam1_task_predictor import SAM3InteractiveImagePredictor
-from sam3_mlx.model.sam3_image import Sam3Image
 from sam3_mlx.model.text_encoder_ve import VETextEncoder
 from sam3_mlx.model.tokenizer_ve import SimpleTokenizer
 from sam3_mlx.model.vitdet import ViT
@@ -172,27 +170,6 @@ def create_geometry_encoder() -> SequenceGeometryEncoder:
 
     return SequenceGeometryEncoder(
         d_model=256, pos_enc=geo_pos_enc, num_layers=3, layer=geo_layer
-    )
-
-
-def create_sam3_model(
-    backbone: SAM3VLBackbone,
-    transformer: TransformerWrapper,
-    input_geometry_encoder: SequenceGeometryEncoder,
-    segmentation_head: UniversalSegmentationHead,
-    dot_prod_scoring: DotProductScoring,
-    inst_interactive_predictor: SAM3InteractiveImagePredictor | None = None,
-    compile_grounding: bool = False,
-) -> Sam3Image:
-    """Assemble the image model from its components."""
-    return Sam3Image(
-        backbone=backbone,
-        transformer=transformer,
-        input_geometry_encoder=input_geometry_encoder,
-        segmentation_head=segmentation_head,
-        dot_prod_scoring=dot_prod_scoring,
-        inst_interactive_predictor=inst_interactive_predictor,
-        compile_grounding=compile_grounding,
     )
 
 
