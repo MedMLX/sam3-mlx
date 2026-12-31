@@ -32,6 +32,9 @@ Segment objects in images or video frames with text, boxes or points.
 
 ## Install
 
+Use Python 3.13 or 3.14 on an Apple Silicon Mac with Metal. In a fresh project folder,
+create a virtual environment with [uv](https://docs.astral.sh/uv/getting-started/installation/).
+
 ```sh
 uv venv --python 3.13
 source .venv/bin/activate
@@ -273,9 +276,19 @@ Weight terms are the [SAM License](https://github.com/MedMLX/sam3-mlx/blob/v0.5.
 
 Follow the [MedMLX MCP setup guide](https://github.com/MedMLX/medmlx/blob/main/docs/mcp.md) to run `sam3` from an MCP client. Weights download on first use.
 
+For the CLI and MCP server, install the `segment` group in an isolated tool
+environment. Skip the install if you already have `medmlx[all,mcp]`.
+
 ```sh
-uv tool install --python 3.13 "medmlx[all,mcp]"
+uv tool install --python 3.13 "medmlx[segment,mcp]>=0.17.0"
+medmlx doctor sam3
 medmlx describe sam3
+```
+
+Use the sample image above. Match masks in `outputs/cli-helmet/masks.npy` to the detections in `outputs/cli-helmet/prediction.json`.
+
+```sh
+medmlx run sam3 image_path=astronaut.png prompt=helmet output_dir=outputs/cli-helmet
 ```
 
 ## License
