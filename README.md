@@ -100,9 +100,11 @@ click. You can include foreground and background clicks in the same request.
 
 ### Repeated prompts and corrections
 
-`load_model` keeps the weights and the last image's
-features available across calls. Each `run` starts a new selection. In
-interactive mode, `refine` adds clicks to the last selection.
+`load_model` keeps the weights and the last image's features across calls.
+Choose `mode="grounding"` (default) or `mode="interactive"` when loading.
+Each `model.run` starts a new selection. In interactive mode, `model.refine`
+adds clicks to the last selection using `point_xy_normalized` and
+`point_label` (default `True`). Give the refinement its own `output_dir`.
 
 ```python
 from sam3_mlx import load_model
