@@ -27,9 +27,8 @@ from pathlib import Path
 from threading import Lock
 from typing import TYPE_CHECKING, Protocol
 
+from medmlx_core.images import exceeds_8_bits
 from PIL import Image
-from PIL.PngImagePlugin import PngImageFile
-from PIL.TiffImagePlugin import BITSPERSAMPLE, TiffImageFile
 
 from sam3_mlx import Sam3MlxUnsupportedError
 from sam3_mlx.model.bounded_cache import BoundedLRUCache
@@ -83,16 +82,7 @@ EIGHT_BIT_HINT = (
 
 def reject_high_bit_depth(image: Image.Image, *, source: str) -> None:
     """Reject high-depth samples before Pillow reduces color channels to 8 bits."""
-    # Color PNGs and TIFFs can report RGB or RGBA even for 16-bit source data.
-    # PNG decoder tiles are available only before the first pixel read.
-    high_depth = image.mode in {"I", "F"} or image.mode.startswith("I;16")
-    if isinstance(image, PngImageFile):
-        high_depth |= any(
-            isinstance(tile.args, str) and ";16" in tile.args for tile in image.tile
-        )
-    elif isinstance(image, TiffImageFile):
-        high_depth |= any(bits > 8 for bits in image.tag_v2.get(BITSPERSAMPLE, ()))
-    if high_depth:
+    if exceeds_8_bits(image):
         raise ValueError(
             f"{source} is a high-bit-depth image (Pillow mode {image.mode}); "
             f"{EIGHT_BIT_HINT}."
