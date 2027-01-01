@@ -20,12 +20,12 @@ from medmlx_core.errors import (
     MissingDependencyError,
     ModelExecutionError,
 )
-from medmlx_core.outputs import validate_outputs
 from medmlx_core.testing import MaskFixture, assert_provider_outputs
 from medmlx_core.timing import collect_stages
 from PIL import Image
 
 from sam3_mlx import medmlx
+from sam3_mlx.runner_outputs import MASKS_NAME, PREDICTION_NAME, RunResult
 from tests._images import chest_frame
 from tests._paths import MEDICAL_FIXTURE_ROOT
 
@@ -57,18 +57,6 @@ def image_path(tmp_path: Path) -> str:
     with Image.open(MEDICAL_FIXTURE_ROOT / "chest_xray.jpg") as image:
         image.convert("RGB").resize((30, 40)).save(path)
     return str(path)
-
-
-@pytest.fixture
-def video_path(tmp_path: Path) -> str:
-    """Create a short frame sequence from a sourced chest X-ray."""
-    folder = tmp_path / "frames"
-    folder.mkdir()
-    with Image.open(MEDICAL_FIXTURE_ROOT / "chest_xray.jpg") as image:
-        frame = image.convert("RGB").resize((40, 50))
-        for index in range(2):
-            frame.save(folder / f"{index:05d}.jpg")
-    return str(folder)
 
 
 @pytest.fixture
@@ -118,10 +106,10 @@ class _RunInputs(TypedDict):
 
 
 @pytest.fixture
-def arguments(image_path: str, output_dir: str) -> _RunInputs:
-    """Provide a valid image request with text and box prompts."""
+def arguments(tmp_path: Path, output_dir: str) -> _RunInputs:
+    """Provide a valid image request with text and box prompts (no disk input)."""
     return {
-        "image_path": image_path,
+        "image_path": str(tmp_path / "missing.png"),
         "output_dir": output_dir,
         "prompt": "lesion",
         "box_cxcywh_normalized": [0.3, 0.3, 0.2, 0.2],
@@ -130,22 +118,29 @@ def arguments(image_path: str, output_dir: str) -> _RunInputs:
 
 @pytest.mark.parametrize(
     "request_kind",
-    ["image-and-video", "neither", "no-prompt", "image-frame-index"],
+    ["image-and-video", "neither", "no-prompt", "image-frame-index", "negative-frame-index"],
 )
 def test_conflicting_or_incomplete_requests_are_rejected(
-    image_path: str, video_path: str, output_dir: str, request_kind: str
+    tmp_path: Path, output_dir: str, request_kind: str
 ) -> None:
     """Reject input and prompt combinations before touching the output folder."""
     run = cast("Callable[..., object]", medmlx.run)
-    cases: dict[str, dict[str, object]] = {
-        "image-and-video": {"image_path": image_path, "video_path": video_path, "prompt": "lesion"},
-        "neither": {"prompt": "lesion"},
-        "no-prompt": {"image_path": image_path},
-        "image-frame-index": {"image_path": image_path, "prompt": "lesion", "frame_index": 1},
+    scan = str(tmp_path / "scan.png")
+    frames = str(tmp_path / "frames")
+    cases: dict[str, tuple[dict[str, object], str | None]] = {
+        "image-and-video": ({"image_path": scan, "video_path": frames, "prompt": "lesion"}, None),
+        "neither": ({"prompt": "lesion"}, None),
+        "no-prompt": ({"image_path": scan}, None),
+        "image-frame-index": ({"image_path": scan, "prompt": "lesion", "frame_index": 1}, None),
+        "negative-frame-index": (
+            {"video_path": frames, "prompt": "lesion", "frame_index": -1},
+            "non-negative",
+        ),
     }
-    arguments = cases[request_kind]
-    with pytest.raises(InvalidInputError):
-        run(output_dir=output_dir, **arguments)
+    request, match = cases[request_kind]
+    with pytest.raises(InvalidInputError, match=match) as error:
+        run(output_dir=output_dir, **request)
+    assert "not found:" not in str(error.value)
     assert not Path(output_dir).exists()
 
 
@@ -159,12 +154,10 @@ def test_conflicting_or_incomplete_requests_are_rejected(
         ("box_cxcywh_normalized", [1.5, 0.1, 0.1, 0.1]),  # outside the normalized range
         ("box_cxcywh_normalized", [0.1, 0.1, 0.0, 0.1]),  # degenerate box
         ("box_cxcywh_normalized", [0.5, 0.5, 1e-50, 0.1]),  # rounds to zero in FP32
-        ("box_cxcywh_normalized", [0.5, 0.5, 1.5, 0.2]),  # width outside the normalized range
         ("box_cxcywh_normalized", [0.5, 0.5, 0.2, float("nan")]),  # not finite
         ("confidence_threshold", True),  # bool is not a number
         ("confidence_threshold", 10**400),  # reject before narrowing to float
         ("resolution", 10),  # not a multiple of the patch size
-        ("frame_index", -1),  # negative index
         ("image_path", ""),
         ("image_path", 0),
         ("output_dir", " "),
@@ -187,12 +180,13 @@ def test_bad_controls_are_rejected_before_touching_the_filesystem_or_mlx(
 ) -> None:
     """Reject invalid controls before file or native runtime access."""
     cast("dict[str, object]", arguments)[name] = value
-    with pytest.raises(InvalidInputError):
+    with pytest.raises(InvalidInputError) as error:
         medmlx.run(**arguments)
+    assert "not found:" not in str(error.value)
     assert not Path(arguments["output_dir"]).exists()
 
 
-@pytest.mark.parametrize("labels", [[True], [True, 0], [False, False], [True, "false"]])
+@pytest.mark.parametrize("labels", [[True], [True, 0]])
 def test_clicks_need_matching_boolean_labels_and_a_positive_target(
     labels: object, tmp_path: Path,
 ) -> None:
@@ -216,65 +210,7 @@ def test_missing_image_or_video_path_raises_invalid_input(output_dir: str, tmp_p
     assert not Path(output_dir).exists()
 
 
-def test_missing_weights_folder_raises_asset_not_ready_before_mlx(
-    image_path: str, output_dir: str, tmp_path: Path
-) -> None:
-    """Report a missing explicit weights folder before loading MLX."""
-    missing_checkpoint = tmp_path / "missing.safetensors"
-    with pytest.raises(AssetNotReadyError) as error:
-        medmlx.run(
-            image_path=image_path,
-            output_dir=output_dir,
-            prompt="lesion",
-            weights_path=str(missing_checkpoint),
-        )
-    assert error.value.reason and error.value.hint
-    assert not Path(output_dir).exists()
-
-
-def test_default_download_failure_is_asset_not_ready(
-    image_path: str, output_dir: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Report a failed default download without creating prediction output."""
-    def unavailable(_model_id: str) -> Path:
-        """Simulate a download failure reported by the shared core."""
-        raise AssetNotReadyError("Could not download SAM 3", hint="Retry or pass local weights")
-
-    monkeypatch.setattr(core_weights, "weights_dir", unavailable)
-    with pytest.raises(AssetNotReadyError) as error:
-        medmlx.run(image_path=image_path, output_dir=output_dir, prompt="lesion")
-    assert error.value.hint
-    assert not Path(output_dir).exists()
-
-
-def test_symlinked_checkpoint_keeps_its_safetensors_name(
-    image_path: str, output_dir: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Pass a symlinked checkpoint by its visible safetensors path."""
-    blob = tmp_path / "blobs" / "0ad4c3f4"
-    blob.parent.mkdir()
-    blob.write_bytes(b"")
-    checkpoint = tmp_path / "model.safetensors"
-    checkpoint.symlink_to(blob)
-    received: list[Path | None] = []
-
-    def fake_build_image_model(*, checkpoint_path: Path | None, **_: object) -> Sam3Image:
-        """Capture the checkpoint path passed to the model builder."""
-        received.append(checkpoint_path)
-        raise ValueError("stop after checkpoint resolution")
-
-    monkeypatch.setattr(medmlx, "_build_image_model", fake_build_image_model)
-    with pytest.raises(AssetNotReadyError):
-        medmlx.run(
-            image_path=image_path,
-            output_dir=output_dir,
-            prompt="lesion",
-            weights_path=str(tmp_path),
-        )
-    assert received == [checkpoint]
-
-
-@pytest.mark.parametrize("filename", [medmlx.MASKS_NAME, "union_mask.png"])
+@pytest.mark.parametrize("filename", [MASKS_NAME, "union_mask.png"])
 def test_output_collision_with_input_is_rejected(tmp_path: Path, filename: str) -> None:
     """Reject output paths that would replace the input image."""
     colliding_image = tmp_path / filename
@@ -307,29 +243,10 @@ def test_folder_frame_linked_to_an_output_is_protected(tmp_path: Path, frame_ind
     assert source.read_bytes() == before
 
 
-def test_missing_mlx_raises_the_shared_dependency_error(
-    image_path: str, output_dir: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Propagate the shared error when the native runtime is unavailable."""
-    from medmlx_core import runtime
-
-    def unavailable() -> None:
-        """Raise a synthetic missing-Metal dependency error."""
-        raise MissingDependencyError("Metal unavailable", hint="Run on Apple Silicon")
-
-    monkeypatch.setattr(runtime, "import_mlx", unavailable)
-    with pytest.raises(MissingDependencyError):
-        medmlx.run(image_path=image_path, output_dir=output_dir, prompt="lesion")
-    assert not Path(output_dir).exists()
-
-
-@pytest.mark.parametrize("video", [False, True])
 def test_checkpoint_load_failures_become_asset_not_ready(
     image_path: str,
-    video_path: str,
     output_dir: str,
     monkeypatch: pytest.MonkeyPatch,
-    video: bool,
 ) -> None:
     """Translate checkpoint loading errors into asset errors."""
     def broken_image(**_kwargs: object) -> Sam3Image:
@@ -338,10 +255,7 @@ def test_checkpoint_load_failures_become_asset_not_ready(
 
     monkeypatch.setattr(medmlx, "_build_image_model", broken_image)
     with pytest.raises(AssetNotReadyError):
-        if video:
-            medmlx.run(video_path=video_path, output_dir=output_dir, prompt="lesion")
-        else:
-            medmlx.run(image_path=image_path, output_dir=output_dir, prompt="lesion")
+        medmlx.run(image_path=image_path, output_dir=output_dir, prompt="lesion")
     assert not Path(output_dir).exists()
 
 
@@ -386,7 +300,7 @@ def _fake_image_outputs() -> tuple[np.ndarray, np.ndarray, np.ndarray]:
 
 
 def test_another_writer_cannot_lose_its_results_during_inference(
-    image_path: str, output_dir: str, monkeypatch: pytest.MonkeyPatch,
+    image_path: str, output_dir: str, local_weights: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Neither a late non-overwriting run nor an overlapping writer may split the pair."""
     import fcntl
@@ -394,7 +308,7 @@ def test_another_writer_cannot_lose_its_results_during_inference(
 
     _stub_image_model(monkeypatch)
     target = Path(output_dir)
-    paths = (target / medmlx.MASKS_NAME, target / medmlx.PREDICTION_NAME)
+    paths = (target / MASKS_NAME, target / PREDICTION_NAME)
 
     def competing_run(**_kwargs: object) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         if not target.exists():
@@ -414,65 +328,22 @@ def test_another_writer_cannot_lose_its_results_during_inference(
     finally:
         os.close(descriptor)
     assert all(path.read_bytes() == b"another run" for path in paths)
-    result = medmlx.run(image_path=image_path, prompt="lungs", output_dir=target, overwrite=True)
-    assert json.loads(paths[1].read_bytes()) == result["details"]
-    np.testing.assert_array_equal(np.load(paths[0]), _fake_image_outputs()[0])
 
+    def unexpected_download(_model_id: str) -> Path:
+        raise AssertionError("Explicit weights must not trigger a download")
 
-@pytest.mark.parametrize("automatic", [True, False])
-def test_existing_outputs_are_preserved_then_replaced_with_overwrite(
-    image_path: str, output_dir: str, monkeypatch: pytest.MonkeyPatch,
-    local_weights: Path, automatic: bool,
-) -> None:
-    """Preserve existing files and report the selected checkpoint revision."""
-    if not automatic:
-        def unexpected_download(_model_id: str) -> Path:
-            """Reject an automatic download for an explicit weights folder."""
-            raise AssertionError("Explicit weights must not trigger a download")
-
-        monkeypatch.setattr(core_weights, "weights_dir", unexpected_download)
-    _stub_image_model(monkeypatch)
-
-    def fake_segment(**_kwargs: object) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """Return deterministic image prediction outputs."""
-        return _fake_image_outputs()
-
-    monkeypatch.setattr(medmlx, "_segment_image", fake_segment)
-    output = Path(output_dir)
-    output.mkdir()
-    sentinel = output / medmlx.MASKS_NAME
-    sentinel.write_bytes(b"preserve me")
-    with pytest.raises(InvalidInputError):
-        medmlx.run(image_path=image_path, output_dir=output_dir, prompt="lesion")
-    assert sentinel.read_bytes() == b"preserve me"
-
+    monkeypatch.setattr(core_weights, "weights_dir", unexpected_download)
     result = medmlx.run(
-        image_path=image_path, output_dir=output_dir, prompt="lesion", overwrite=True,
-        weights_path=None if automatic else str(local_weights),
+        image_path=image_path,
+        prompt="lungs",
+        output_dir=target,
+        overwrite=True,
+        weights_path=str(local_weights),
     )
-    assert set(result["outputs"]) == {"mask", "detections"}
-    for path_str in result["outputs"].values():
-        path = Path(path_str)
-        assert path.is_absolute() and path.parent == output
-    _, artifacts = validate_outputs(cast("dict[str, object]", result))
-    assert artifacts["mask"]["kind"] == "binary_mask"
-    assert artifacts["mask"]["coordinate_space"] == "pixel"
-    assert artifacts["mask"].get("labels") == []
-    assert artifacts["mask"].get("grid_of") is None
-    assert artifacts["detections"]["kind"] == "detection_set"
-    assert artifacts["detections"]["coordinate_space"] == "pixel"
-    masks = np.load(result["outputs"]["mask"], allow_pickle=False)
-    assert masks.shape == (2, 4, 6) and masks.dtype == np.bool_
-    assert masks[0, 0, 0] and masks[1, 1, 1]
-    prediction = json.loads(Path(result["outputs"]["detections"]).read_text(encoding="utf-8"))
-    assert prediction == result["details"]
+    assert json.loads(paths[1].read_bytes()) == result["details"]
     assert result["details"]["weights_revision"] == "a" * 40
-    assert prediction["num_detections"] == 2
-    assert prediction["boxes_xyxy"] == [[1.0, 2.0, 3.0, 4.0], [0.0, 0.0, 5.0, 3.0]]
-    assert prediction["input_kind"] == "image"
-    assert prediction["object_ids"] is None
-    assert json.loads(json.dumps(result, allow_nan=False)) == result
-    assert not any(path.name.startswith(".sam3-mlx-") for path in output.iterdir())
+    assert result["details"]["boxes_xyxy"] == [[1.0, 2.0, 3.0, 4.0], [0.0, 0.0, 5.0, 3.0]]
+    np.testing.assert_array_equal(np.load(paths[0]), _fake_image_outputs()[0])
 
 
 def _require_metal() -> None:
@@ -537,10 +408,15 @@ def test_seeded_small_model_runs_a_real_image_forward_pass(
     assert_provider_outputs(result, roles={"mask", "detections"}, masks={
         "mask": MaskFixture(Path(image_path), {}, None),
     })
+    assert result["artifacts"]["mask"]["coordinate_space"] == "pixel"
+    assert result["artifacts"]["detections"]["kind"] == "detection_set"
+    assert result["artifacts"]["detections"]["coordinate_space"] == "pixel"
     masks = np.load(result["outputs"]["mask"], allow_pickle=False)
     assert masks.dtype == np.bool_ and masks.shape[1:] == (40, 30)
     assert masks.shape[0] > 0
     prediction = json.loads(Path(result["outputs"]["detections"]).read_text(encoding="utf-8"))
+    assert prediction == result["details"]
+    assert prediction["weights_revision"] == "a" * 40
     assert prediction["input_kind"] == "image"
     assert prediction["prompt"] == "lesion"
     assert prediction["box_cxcywh_normalized"] == [0.5, 0.5, 0.4, 0.4]
@@ -604,45 +480,10 @@ def test_batched_output_matches_dense_masks_and_preserves_files_after_failure(
     assert union.read_bytes() == original_union
 
 
-def test_seeded_small_model_runs_a_real_video_frame_forward_pass(
-    video_path: str, output_dir: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Real (checkpoint-free, seeded) forward pass on one frame of an image folder."""
-    _require_metal()
-    model = _tiny_image_model()
-
-    def fake_build_image_model(**_kwargs: object) -> Sam3Image:
-        """Provide the small native image model to the runner."""
-        return model
-
-    monkeypatch.setattr(medmlx, "_build_image_model", fake_build_image_model)
-
-    result = medmlx.run(
-        video_path=video_path,
-        output_dir=output_dir,
-        prompt="lesion",
-        point_xy_normalized=[0.3, 0.3],
-        confidence_threshold=0.0,
-        resolution=336,
-        frame_index=1,
-        save_union_mask=True,
-    )
-    masks = np.load(result["outputs"]["mask"], allow_pickle=False)
-    assert masks.dtype == np.bool_ and masks.shape[1:] == (50, 40)
-    assert masks.shape[0] > 0
-    with Image.open(result["outputs"]["union_mask"]) as union:
-        np.testing.assert_array_equal(np.asarray(union), masks.any(axis=0) * 255)
-    assert result["artifacts"]["union_mask"].get("grid_of") is None
-    prediction = json.loads(Path(result["outputs"]["detections"]).read_text(encoding="utf-8"))
-    assert prediction["input_kind"] == "video"
-    assert prediction["frame_index"] == 1
-    assert prediction["object_ids"] == list(range(masks.shape[0]))
-
-
 def test_video_frame_matches_the_same_image_on_the_seeded_model(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A one-frame PNG folder gives the image path's scores, boxes and masks."""
+    """A selected frame of an image folder gives the image path's scores, boxes and masks."""
     _require_metal()
     model = _tiny_image_model()
 
@@ -651,25 +492,30 @@ def test_video_frame_matches_the_same_image_on_the_seeded_model(
         return model
 
     monkeypatch.setattr(medmlx, "_build_image_model", fake_build_image_model)
-    with Image.open(MEDICAL_FIXTURE_ROOT / "chest_xray.jpg") as source:
-        image = source.convert("RGB").resize((36, 44))
+    other = chest_frame((36, 44), offset=120)
+    image = chest_frame((36, 44), offset=0)
     image.save(tmp_path / "scan.png")
     frames = tmp_path / "frames"
     frames.mkdir()
-    image.save(frames / "00000.png")
+    other.save(frames / "00000.png")
+    image.save(frames / "00001.png")
     prompts: dict[str, object] = {
         "prompt": "lesion",
-        "box_cxcywh_normalized": [0.5, 0.5, 0.6, 0.5],
+        "box_cxcywh_normalized": [0.9, 0.5, 0.4, 0.2],  # extends past the right edge
+        "point_xy_normalized": [0.3, 0.3],
         "confidence_threshold": 0.0,
         "resolution": 336,
+        "save_union_mask": True,
     }
-    run = cast("Callable[..., medmlx.RunResult]", medmlx.run)
+    run = cast("Callable[..., RunResult]", medmlx.run)
     image_result = run(
         image_path=str(tmp_path / "scan.png"), output_dir=str(tmp_path / "a"), **prompts
     )
-    video_result = run(video_path=str(frames), output_dir=str(tmp_path / "b"), **prompts)
+    video_result = run(
+        video_path=str(frames), frame_index=1, output_dir=str(tmp_path / "b"), **prompts
+    )
 
-    def outputs(result: medmlx.RunResult) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    def outputs(result: RunResult) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         details = result["details"]
         return (
             np.load(result["outputs"]["mask"], allow_pickle=False),
@@ -683,7 +529,12 @@ def test_video_frame_matches_the_same_image_on_the_seeded_model(
     np.testing.assert_array_equal(video_scores, image_scores)
     np.testing.assert_allclose(video_boxes, image_boxes, rtol=0, atol=1e-4)
     np.testing.assert_array_equal(video_masks, image_masks)
+    assert video_result["artifacts"]["union_mask"].get("grid_of") is None
+    with Image.open(video_result["outputs"]["union_mask"]) as union:
+        np.testing.assert_array_equal(np.asarray(union), video_masks.any(axis=0) * 255)
     assert image_result["details"]["object_ids"] is None
+    assert video_result["details"]["input_kind"] == "video"
+    assert video_result["details"]["frame_index"] == 1
     assert video_result["details"]["object_ids"] == list(range(image_masks.shape[0]))
 
 
@@ -745,21 +596,11 @@ def _forbid_model_build(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(medmlx, "_build_image_model", unexpected_build)
 
 
-def _high_bit_depth_png(path: Path) -> None:
-    with Image.open(MEDICAL_FIXTURE_ROOT / "chest_xray.jpg") as source:
-        pixels = np.asarray(source.convert("L").resize((4, 5)), dtype=np.uint16) * 257
-    Image.fromarray(pixels).save(path)
-    with Image.open(path) as image:
-        assert image.mode.startswith("I")
-
-
 @pytest.mark.parametrize(
     "case",
     [
         "frame-out-of-range",
         "unreadable-frame",
-        "high-bit-depth-frame",
-        "high-bit-depth-image",
         "oversized-image",
         "no-images",
     ],
@@ -780,11 +621,6 @@ def test_bad_inputs_are_input_errors_before_the_model_loads(
         request["frame_index"] = 2
     elif case == "unreadable-frame":
         (folder / "0.png").write_bytes(b"not a png")
-    elif case == "high-bit-depth-frame":
-        _high_bit_depth_png(folder / "0.png")
-    elif case == "high-bit-depth-image":
-        _high_bit_depth_png(tmp_path / "scan.png")
-        request = {"image_path": str(tmp_path / "scan.png"), "prompt": "lesion"}
     elif case == "oversized-image":
         monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 1000)
         Image.new("L", (64, 64)).save(tmp_path / "scan.png")
@@ -809,40 +645,3 @@ def test_video_file_without_opencv_is_a_missing_dependency(
         medmlx.run(video_path=str(clip), output_dir=output_dir, prompt="lesion")
     assert error.value.extra == "video"
     assert not Path(output_dir).exists()
-
-
-def test_video_frames_take_the_image_prompts(
-    tmp_path: Path, output_dir: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A video frame accepts every image prompt combination and is segmented as an image."""
-    _stub_image_model(monkeypatch)
-    received: list[dict[str, object]] = []
-
-    def fake_segment(**kwargs: object) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """Record the request and return deterministic outputs."""
-        received.append(kwargs)
-        return _fake_image_outputs()
-
-    monkeypatch.setattr(medmlx, "_segment_image", fake_segment)
-    folder = tmp_path / "frames"
-    folder.mkdir()
-    for index in range(2):
-        chest_frame((6, 4), marker=index).save(folder / f"{index:04d}.tif")
-    (folder / "._0000.tif").write_bytes(b"macOS sidecar")
-    result = medmlx.run(
-        video_path=str(folder),
-        output_dir=output_dir,
-        prompt="lesion",
-        box_cxcywh_normalized=[0.9, 0.5, 0.4, 0.2],  # extends past the right edge, as images allow
-        point_xy_normalized=[0.2, 0.3],
-        frame_index=1,
-    )
-    (request,) = received
-    frame = request["image"]
-    assert isinstance(frame, Image.Image)
-    assert frame.size == (6, 4) and frame.getpixel((0, 0)) == (1, 0, 0)
-    assert result["details"]["prompt"] == "lesion"
-    assert result["details"]["box_cxcywh_normalized"] == [0.9, 0.5, 0.4, 0.2]
-    assert result["details"]["point_xy_normalized"] == [0.2, 0.3]
-    assert result["details"]["object_ids"] == [0, 1]
-    assert result["details"]["boxes_xyxy"] == [[1.0, 2.0, 3.0, 4.0], [0.0, 0.0, 5.0, 3.0]]

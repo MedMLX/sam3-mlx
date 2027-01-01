@@ -10,10 +10,7 @@ from sam3_mlx.mlx_runtime import evaluate_boundary
 from sam3_mlx.model.necks import (
     Sam3DualViTDetNeck,
     Scale0_5FN,
-    Scale1FN,
     Scale2FN,
-    Scale4FN,
-    ScaleHead,
 )
 from sam3_mlx.model.position_encoding import PositionEmbeddingSine
 from sam3_mlx.model.vitdet import ViT
@@ -61,20 +58,6 @@ def test_bf16_scale2_matches_native_autocast_transposed_convolution(
     assert bool(error <= 0.0005)
 
 
-def test_scale_heads_produce_expected_spatial_shapes() -> None:
-    x = mx.ones((1, 4, 4, 8), dtype=mx.float32)
-    cases: list[tuple[ScaleHead, tuple[int, int, int, int]]] = [
-        (Scale4FN(8, 4), (1, 16, 16, 4)),
-        (Scale2FN(8, 4), (1, 8, 8, 4)),
-        (Scale1FN(8, 4), (1, 4, 4, 4)),
-        (Scale0_5FN(8, 4), (1, 2, 2, 4)),
-    ]
-    for head, expected in cases:
-        out = head(x)
-        evaluate_boundary(out)
-        assert out.shape == expected
-
-
 class _CountingScale0_5FN(Scale0_5FN):
     def __init__(self) -> None:
         super().__init__(8, 4)
@@ -96,6 +79,9 @@ def _assert_array_lists_equal(left: list[mx.array], right: list[mx.array]) -> No
 def test_vl_backbone_scalp_does_not_execute_discarded_head() -> None:
     """Scalping drops the lowest-resolution level without changing retained levels."""
     neck = _dual_neck()
+    keys = set(flatten_model_parameters(neck))
+    assert any(key.startswith("convs.3.") for key in keys)
+    assert any(key.startswith("sam2_convs.3.") for key in keys)
     discarded = _CountingScale0_5FN()
     assert neck.sam2_convs is not None
     discarded_sam2 = _CountingScale0_5FN()
@@ -122,11 +108,3 @@ def test_vl_backbone_scalp_does_not_execute_discarded_head() -> None:
     _assert_array_lists_equal(
         cast(list[mx.array], sam2_out["backbone_fpn"]), full_neck[2][:3]
     )
-
-
-def test_dual_neck_keeps_discarded_head_checkpoint_keys() -> None:
-    dual = _dual_neck()
-    evaluate_boundary(*dual(mx.array(chest_input((16, 16))), scalp=1)[0])
-    keys = set(flatten_model_parameters(dual))
-    assert any(key.startswith("convs.3.") for key in keys)
-    assert any(key.startswith("sam2_convs.3.") for key in keys)

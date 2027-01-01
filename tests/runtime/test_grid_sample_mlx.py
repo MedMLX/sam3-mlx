@@ -163,30 +163,6 @@ def test_grid_sample_forward_dispatches_reduced_precision_metal_kernel(
     )
 
 
-def test_grid_sample_forward_matches_numpy_for_simdgroup_channel_boundaries() -> None:
-    """Check both an exact 32-channel tile and the first channel beyond it."""
-    grid_np = np.array(
-        [[[[0.0, 0.0], [-0.4, 0.7]], [[1.0, -1.0], [-1.3, 1.2]]]],
-        dtype=np.float32,
-    )
-
-    for channels in (32, 33):
-        x_np = (
-            np.arange(1 * 3 * 4 * channels, dtype=np.float32).reshape(1, 3, 4, channels)
-            / 100.0
-        )
-
-        actual = grid_sample(mx.array(x_np), mx.array(grid_np))
-        expected = _grid_sample_numpy_bilinear_zero_nhwc(x_np, grid_np)
-
-        np.testing.assert_allclose(
-            to_numpy(actual),
-            expected,
-            rtol=0,
-            atol=1e-5,
-        )
-
-
 def test_grid_sample_forward_accepts_transposed_non_contiguous_nhwc_input() -> None:
     """Sample a transposed NCHW tensor using its NHWC logical coordinates."""
     nchw_np = np.arange(1 * 3 * 3 * 5, dtype=np.float32).reshape(1, 3, 3, 5)

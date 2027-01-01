@@ -46,7 +46,6 @@ class PositionEmbeddingSine(nn.Module):
             ``normalize`` is True.
         precompute_resolution: If set, warm the cache for the square grids of the
             SAM 3 feature pyramid at that input size (strides 3.5, 7, 14 and 28).
-        cache_size: Maximum number of ``(H, W)`` grids kept in the cache.
     """
 
     def __init__(
@@ -56,7 +55,6 @@ class PositionEmbeddingSine(nn.Module):
         normalize: bool = True,
         scale: float | None = None,
         precompute_resolution: int | None = None,
-        cache_size: int = _DEFAULT_POS_CACHE_SIZE,
     ) -> None:
         """Configure sinusoidal feature width, scaling and bounded grid caching."""
         super().__init__()
@@ -76,7 +74,7 @@ class PositionEmbeddingSine(nn.Module):
         self.scale = scale
 
         self.cache: BoundedLRUCache[tuple[int, int], mx.array] = BoundedLRUCache(
-            maxsize=cache_size
+            maxsize=_DEFAULT_POS_CACHE_SIZE
         )
         if precompute_resolution is not None:
             for stride in (3.5, 7, 14, 28):

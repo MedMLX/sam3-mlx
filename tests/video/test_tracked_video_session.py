@@ -226,6 +226,15 @@ def test_both_directions_share_ids_through_the_predictor(
     assert sorted(labels[0].values()) == [0, 1]
     predictor.close_session(session_id, run_gc_collect=False)
 
+    untracked_id = predictor.start_session(_frames(2), track=False)["session_id"]
+    predictor.add_prompt(untracked_id, frame_idx=0, text="object")
+    untracked = [
+        _labeled(_crossing, item["frame_index"], item["outputs"])
+        for item in predictor.propagate_in_video(untracked_id)
+    ]
+    assert untracked[0] != untracked[1]
+    predictor.close_session(untracked_id, run_gc_collect=False)
+
 
 def test_failed_reprompt_preserves_prompt_frame_and_track_ids(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -269,12 +278,19 @@ def test_chunks_continue_while_new_prompts_and_jumps_restart_tracking(
     ]
     assert chunked == whole
 
-    # A new prompt restarts the run, so the same propagation repeats exactly.
-    model.add_prompt(state, frame_idx=0, text_str="object")
-    assert [
-        (frame_idx, _labeled(scene, frame_idx, outputs))
-        for frame_idx, outputs in model.propagate_in_video(state)
-    ] == whole
+    # A new prompt on the consecutive next frame still resets tracking (not a jump),
+    # so "late" confirms immediately as a first-frame track alongside ids 0 and 1.
+    state_reset = model.init_state(_frames(8), track=True)
+    model.add_prompt(state_reset, frame_idx=0, text_str="object")
+    list(model.propagate_in_video(state_reset, start_frame_idx=0, max_frame_num_to_track=3))
+    model.add_prompt(state_reset, frame_idx=4, text_str="object")
+    after_reprompt = [
+        _labeled(scene, frame_idx, outputs)
+        for frame_idx, outputs in model.propagate_in_video(
+            state_reset, start_frame_idx=4, max_frame_num_to_track=0
+        )
+    ]
+    assert sorted(after_reprompt[0].values()) == [0, 1, 2]
 
     # A jump starts a new run: its first frame's objects get ids 0, 1, 2 at once.
     restarted = [
@@ -339,17 +355,3 @@ def test_seeded_model_tracks_a_static_clip() -> None:
     for _, outputs in rest:
         assert outputs["out_obj_ids"].tolist() == ids
         assert set(_rows(outputs)) <= detections
-
-
-@pytest.mark.parametrize("track", [False, True])
-def test_session_tracking_flag_reaches_the_state(
-    monkeypatch: pytest.MonkeyPatch, track: bool
-) -> None:
-    model, _ = _model(monkeypatch, _crossing)
-    predictor = Sam3VideoPredictor(model)
-    session_id = predictor.start_session(_frames(1), track=track)["session_id"]
-    response = predictor.add_prompt(session_id, frame_idx=0, text="object")
-    np.testing.assert_array_equal(response["outputs"]["out_obj_ids"], [0, 1])
-    stream = list(predictor.propagate_in_video(session_id))
-    assert [item["outputs"]["out_obj_ids"].tolist() for item in stream] == [[0, 1]]
-    predictor.close_session(session_id, run_gc_collect=False)
