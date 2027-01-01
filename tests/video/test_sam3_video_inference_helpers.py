@@ -211,6 +211,13 @@ def test_output_threshold_applies_per_call_on_one_session_processor(
     assert processor.thresholds == [0.9, 0.4, 0.1]
 
 
+def test_output_threshold_error_names_its_argument(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The per-call threshold is not reported as the model's default threshold."""
+    model, state, _ = _video_model(monkeypatch)
+    with pytest.raises(ValueError, match="output_prob_thresh"):
+        model.add_prompt(state, frame_idx=0, text_str="object", output_prob_thresh=1.5)
+
+
 @pytest.mark.parametrize(
     "options",
     [

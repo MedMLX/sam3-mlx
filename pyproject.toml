@@ -1,6 +1,6 @@
 [project]
 name = "sam3-mlx"
-version = "0.5.2"
+version = "0.6.0"
 description = "Segment objects in images from text, box or point prompts with Meta's SAM 3"
 readme = "README.md"
 license = "LicenseRef-SAM AND MIT"
@@ -37,9 +37,8 @@ keywords = [
 ]
 dependencies = [
     "ftfy>=6.3.1",
-    "huggingface-hub>=1.1.6",
-    "medmlx-core>=0.3.8,<0.4",
-    "mlx>=0.32.5,<0.33; platform_system == 'Darwin' and platform_machine == 'arm64'",
+    "medmlx-core>=0.3.14,<0.4",
+    "mlx>=0.32.5,<0.34; platform_system == 'Darwin' and platform_machine == 'arm64'",
     "numpy>=2.3.5",
     "pillow>=13,<14",
     "regex>=2025.11.3",
@@ -48,7 +47,7 @@ dependencies = [
 
 [project.urls]
 Homepage = "https://medmlx.org"
-Documentation = "https://github.com/MedMLX/sam3-mlx/blob/v0.5.2/README.md"
+Documentation = "https://github.com/MedMLX/sam3-mlx/blob/v0.6.0/README.md"
 Repository = "https://github.com/MedMLX/sam3-mlx"
 Issues = "https://github.com/MedMLX/sam3-mlx/issues"
 Weights = "https://huggingface.co/mlx-community/sam3-image"
@@ -79,7 +78,6 @@ only-include = [
     "LICENSE",
     "THIRD_PARTY_NOTICES.md",
 ]
-exclude = []
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -117,6 +115,7 @@ ban-relative-imports = "all"
 
 [dependency-groups]
 dev = [
+    "huggingface-hub>=1.33",
     "hypothesis>=6.167.0",
     "pyright==1.1.414",
     "pytest>=9.1.1",

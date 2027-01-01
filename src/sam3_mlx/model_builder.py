@@ -27,7 +27,6 @@ from sam3_mlx.model.sam3_video_inference import Sam3VideoInference
 from sam3_mlx.model_components import (
     create_dot_product_scoring,
     create_geometry_encoder,
-    create_sam3_model,
     create_sam3_transformer,
     create_segmentation_head,
     create_text_encoder,
@@ -99,13 +98,10 @@ def _assemble_sam3_image_components(
     inst_interactive_predictor = (
         SAM3InteractiveImagePredictor() if enable_inst_interactivity else None
     )
-    transformer.encoder.compile_inference = compile
-    transformer.decoder.compile_inference = compile
-    segmentation_head.compile_inference = compile
     input_geometry_encoder.compile_inference = compile
     if inst_interactive_predictor is not None:
         inst_interactive_predictor.model.sam_mask_decoder.compile_inference = compile
-    return create_sam3_model(
+    return Sam3Image(
         backbone,
         transformer,
         input_geometry_encoder,
@@ -313,10 +309,9 @@ def build_sam3_video_model(
     ``build_sam3_image_model``) applies only when the image model is built here.
     ``resolution`` is the square model input size, ``confidence_threshold`` the default score
     threshold, and ``frame_feature_cache_size`` bounds the frame encodings kept per session.
-    kept per session. By default the eager FP32 detector keeps 24 trunk outputs.
-    Other models keep four full image encodings.
-    ``frame_feature_cache_bytes`` limits their retained array
-    payload to 1 GiB by default.
+    By default the eager FP32 detector keeps 24 trunk outputs and other models keep four
+    full image encodings. ``frame_feature_cache_bytes`` limits their retained array payload
+    to 1 GiB by default.
 
     Raises:
         ValueError: If both ``checkpoint_path`` and ``image_model`` are given.

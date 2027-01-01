@@ -9,7 +9,8 @@ from collections.abc import Callable
 import mlx.core as mx
 from mlx import nn
 
-from sam3_mlx.model.bounded_cache import BoundedLRUCache, weak_method
+from sam3_mlx.mlx_runtime import compile_method
+from sam3_mlx.model.bounded_cache import BoundedLRUCache
 from sam3_mlx.model.model_misc import MLP
 from sam3_mlx.sam.common import ConvNCHW, LayerNorm2d
 from sam3_mlx.sam.transformer import TwoWayTransformer
@@ -162,7 +163,7 @@ class MaskDecoder(nn.Module):
                     multimask_output=bound_multimask,
                 )
 
-            compiled = mx.compile(weak_method(self, _run), inputs=self.state)
+            compiled = compile_method(self, _run)
             self._compiled_forward[key] = compiled
         return compiled(
             image_embeddings,

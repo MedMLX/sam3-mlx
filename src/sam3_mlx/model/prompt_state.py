@@ -34,9 +34,9 @@ def fresh_prompt_state(encoding: ProcessorState) -> ProcessorState:
     return state
 
 
-def validate_threshold(value: object) -> float:
-    """Require a finite score threshold, including either endpoint."""
-    message = "confidence_threshold must be between 0 and 1"
+def validate_threshold(value: object, name: str = "confidence_threshold") -> float:
+    """Require a finite score threshold, including either endpoint; errors use ``name``."""
+    message = f"{name} must be between 0 and 1"
     if isinstance(value, bool) or not isinstance(value, Real):
         raise InvalidInputError(message)
     try:

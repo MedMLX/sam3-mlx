@@ -16,7 +16,6 @@ import mlx.core as mx
 from mlx import nn
 
 from sam3_mlx.mlx_runtime import evaluate_boundary
-from sam3_mlx.model.bounded_cache import BoundedLRUCache, weak_method
 from sam3_mlx.model.model_misc import MultiheadAttention, relu
 
 
@@ -92,41 +91,6 @@ class TransformerEncoderFusion(nn.Module):
         """Build ``num_layers`` layers from the ``layer`` factory."""
         super().__init__()
         self.layers = [layer() for _ in range(num_layers)]
-        self.compile_inference = True
-        self._compiled_forward: BoundedLRUCache[
-            tuple[object, ...],
-            Callable[[mx.array, mx.array, mx.array, mx.array], EncoderFusionOutput],
-        ] = BoundedLRUCache(maxsize=8)
-
-    def clear_compiled(self) -> None:
-        """Drop all cached ``mx.compile`` encoder graphs."""
-        self._compiled_forward.clear()
-
-    def _forward_eager(
-        self,
-        src: mx.array,
-        src_pos: mx.array,
-        prompt: mx.array,
-        prompt_key_padding_mask: mx.array,
-        staged: bool = False,
-    ) -> EncoderFusionOutput:
-        """Run encoder fusion; ``staged`` evaluates each layer before the next is built.
-
-        The compiled path traces this function with ``staged`` off.
-        """
-        output = mx.transpose(src, (1, 0, 2))
-        pos_embed = mx.transpose(src_pos, (1, 0, 2))
-        prompt = mx.transpose(prompt, (1, 0, 2))
-        for layer in self.layers:
-            output = layer(
-                tgt=output,
-                memory=prompt,
-                memory_key_padding_mask=prompt_key_padding_mask,
-                query_pos=pos_embed,
-            )
-            if staged:
-                evaluate_boundary(output)
-        return {"memory": output, "pos_embed": pos_embed}
 
     def __call__(
         self,
@@ -144,25 +108,19 @@ class TransformerEncoderFusion(nn.Module):
         is evaluated before the next is built, which lowers peak memory without
         changing the operations.
         """
-        if not self.compile_inference:
-            return self._forward_eager(
-                src, src_pos, prompt, prompt_key_padding_mask, staged
+        output = mx.transpose(src, (1, 0, 2))
+        pos_embed = mx.transpose(src_pos, (1, 0, 2))
+        prompt = mx.transpose(prompt, (1, 0, 2))
+        for layer in self.layers:
+            output = layer(
+                tgt=output,
+                memory=prompt,
+                memory_key_padding_mask=prompt_key_padding_mask,
+                query_pos=pos_embed,
             )
-        key = (
-            src.dtype,
-            src.shape,
-            src_pos.dtype,
-            src_pos.shape,
-            prompt.dtype,
-            prompt.shape,
-            prompt_key_padding_mask.dtype,
-            prompt_key_padding_mask.shape,
-        )
-        compiled = self._compiled_forward.get(key)
-        if compiled is None:
-            compiled = mx.compile(weak_method(self, type(self)._forward_eager), inputs=self.state)
-            self._compiled_forward[key] = compiled
-        return compiled(src, src_pos, prompt, prompt_key_padding_mask)
+            if staged:
+                evaluate_boundary(output)
+        return {"memory": output, "pos_embed": pos_embed}
 
 
 def _with_pos_embed(tensor: mx.array, pos: mx.array | None) -> mx.array:

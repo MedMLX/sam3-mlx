@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import gc
+import weakref
 from collections.abc import Callable
 from typing import cast
 
@@ -66,6 +68,26 @@ def test_compiled_visual_backbone_matches_eager_and_reuses_compilation() -> None
     assert compiled_visual.calls == 2
 
 
+def test_compiled_module_reads_updated_weights_and_is_freed_with_its_last_reference() -> None:
+    """A cached graph follows its child modules but does not keep their owner alive."""
+    samples = mx.ones((1, 1, 2, 2))
+    visual = _TinyVisualBackbone()
+    backbone = SAM3VLBackbone(visual=visual, text=None, compile_visual=True)
+    evaluate_boundary(backbone.forward_image(samples))
+    visual.scale = mx.array(3.0)
+    updated = cast(mx.array, backbone.forward_image(samples)["vision_features"])
+    assert mx.array_equal(updated, samples * 3).item()
+    assert visual.calls == 1
+
+    owner = weakref.ref(backbone)
+    gc.disable()
+    try:
+        del backbone
+        assert owner() is None
+    finally:
+        gc.enable()
+
+
 def test_forward_text_encodes_every_prompt_in_the_batch() -> None:
     tokenizer = SimpleTokenizer(default_bpe_path())
     encoder = VETextEncoder(
@@ -73,12 +95,12 @@ def test_forward_text_encodes_every_prompt_in_the_batch() -> None:
     )
     backbone = SAM3VLBackbone(_TinyVisualBackbone(), encoder)
 
-    output = backbone.forward_text(["a dog", "a photo of a dog"])
+    output = backbone.forward_text(["a dog", "a small brown dog"])
     evaluate_boundary(output)
 
     assert set(output) == {"language_features", "language_mask"}
     assert output["language_features"].shape == (6, 2, 4)
-    tokens = tokenizer(["a dog", "a photo of a dog"], context_length=6)
+    tokens = tokenizer(["a dog", "a small brown dog"], context_length=6)
     assert mx.array_equal(output["language_mask"], tokens == 0).item()
     assert output["language_mask"].tolist() == [
         [False] * 4 + [True] * 2,

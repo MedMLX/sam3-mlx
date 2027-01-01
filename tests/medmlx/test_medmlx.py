@@ -692,6 +692,8 @@ def test_resident_model_isolates_prompts_and_reloads_replaced_pixels(
 ) -> None:
     """Repeated cases, a failed case and an in-place replacement match fresh runs."""
     _require_metal()
+    import mlx.core as mx
+
     model = _tiny_image_model()
 
     def seeded_model(**_: object) -> Sam3Image:
@@ -727,6 +729,8 @@ def test_resident_model_isolates_prompts_and_reloads_replaced_pixels(
                 assert Path(repeated["outputs"][role]).read_bytes() == Path(
                     fresh["outputs"][role]
                 ).read_bytes()
+        assert mx.get_cache_memory() > 0
+    assert mx.get_cache_memory() == 0
     with pytest.raises(RuntimeError, match="closed"):
         session.run(image_path=image_path, output_dir=tmp_path / "closed", prompt="lungs")
 
@@ -756,6 +760,7 @@ def _high_bit_depth_png(path: Path) -> None:
         "unreadable-frame",
         "high-bit-depth-frame",
         "high-bit-depth-image",
+        "oversized-image",
         "no-images",
     ],
 )
@@ -779,6 +784,10 @@ def test_bad_inputs_are_input_errors_before_the_model_loads(
         _high_bit_depth_png(folder / "0.png")
     elif case == "high-bit-depth-image":
         _high_bit_depth_png(tmp_path / "scan.png")
+        request = {"image_path": str(tmp_path / "scan.png"), "prompt": "lesion"}
+    elif case == "oversized-image":
+        monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 1000)
+        Image.new("L", (64, 64)).save(tmp_path / "scan.png")
         request = {"image_path": str(tmp_path / "scan.png"), "prompt": "lesion"}
     else:
         (folder / "._0.png").write_bytes(b"macOS sidecar")

@@ -24,7 +24,7 @@ from numpy.typing import NDArray
 from PIL import Image
 
 from sam3_mlx.mlx_runtime import evaluate_boundary
-from sam3_mlx.model.io_utils import VideoFrameSource, load_video_frames
+from sam3_mlx.model.io_utils import EndOfVideo, VideoFrameSource, load_video_frames
 from sam3_mlx.model.prompt_state import (
     ProcessorState,
     fresh_prompt_state,
@@ -409,12 +409,16 @@ class Sam3VideoInference:
             lower = np.float32(min(threshold, LOW_SCORE_THRESH))
             detection_threshold = float(np.nextafter(lower, np.float32(0)))
         for offset, frame_idx in enumerate(order):
-            outputs = self._run_frame_prompt(
-                inference_state=inference_state,
-                frame_idx=frame_idx,
-                threshold=detection_threshold,
-                upcoming=order[offset + 1 :],
-            )
+            try:
+                outputs = self._run_frame_prompt(
+                    inference_state=inference_state,
+                    frame_idx=frame_idx,
+                    threshold=detection_threshold,
+                    upcoming=order[offset + 1 :],
+                )
+            except EndOfVideo:
+                inference_state["num_frames"] = len(inference_state["frames"])
+                return
             if tracker is None:
                 yield frame_idx, outputs
                 continue
@@ -498,7 +502,7 @@ class Sam3VideoInference:
         """Return the requested score threshold, or the model default when None."""
         if output_prob_thresh is None:
             return self.confidence_threshold
-        return validate_threshold(output_prob_thresh)
+        return validate_threshold(output_prob_thresh, "output_prob_thresh")
 
     def _frame_image_state(
         self, inference_state: VideoInferenceState, frame_idx: int, upcoming: range,

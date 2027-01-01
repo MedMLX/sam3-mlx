@@ -73,7 +73,6 @@ def _binary_resize_kernel() -> MetalKernel:
             name="sam3_resize_binary",
             input_names=["block", "iy", "wy", "ix", "wx"],
             output_names=["out"],
-            compile_options={"math_mode": "safe"},
             source="""
                 // Match interpolate's vertical-then-horizontal FP32 rounding.
                 #pragma clang fp contract(off)

@@ -2,23 +2,37 @@
 
 from __future__ import annotations
 
-from typing import cast, overload
+import weakref
+from collections.abc import Callable
+from typing import Concatenate, cast, overload
 
 import mlx.core as mx
 import numpy as np
 from medmlx_core.typing import ArrayTree, MlxRuntime
+from mlx import nn
 from numpy.typing import DTypeLike, NDArray
 
 
-def mlx_array(
-    value: mx.array | NDArray[np.generic], dtype: mx.Dtype | None = None
-) -> mx.array:
-    """Construct an MLX array from MLX or NumPy data through NumPy's DLPack API."""
+def compile_method[T: nn.Module, **P, R](
+    owner: T, method: Callable[Concatenate[T, P], R]
+) -> Callable[P, R]:
+    """Compile ``method`` for a module that caches the result, without keeping it alive.
 
-    if isinstance(value, np.ndarray):
-        # NumPy arrays implement DLPack; MLX's constructor stub omits ndarray.
-        return mx.array(cast("mx.DLPackCompatible", value), dtype=dtype)
-    return mx.array(value, dtype=dtype)
+    The child modules are live inputs, so weights updated in place take effect. The owner
+    is held weakly and its state is copied, because a module's ``state`` is the module
+    itself: capturing it in a graph cached on the owner forms a cycle that retains the
+    weights until Python's cyclic collection.
+    """
+    owner_name = type(owner).__name__
+    reference = weakref.ref(owner)
+
+    def call(*args: P.args, **kwargs: P.kwargs) -> R:
+        target = reference()
+        if target is None:
+            raise ReferenceError(f"{owner_name} has been garbage collected")
+        return method(target, *args, **kwargs)
+
+    return mx.compile(call, inputs=dict(cast("dict[str, object]", owner)))
 
 
 def scalar_int(value: mx.array) -> int:

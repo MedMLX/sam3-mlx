@@ -7,7 +7,7 @@ Segment objects in images or video frames with text, boxes or points.
 [![PyPI](https://img.shields.io/pypi/v/sam3-mlx)](https://pypi.org/project/sam3-mlx/)
 [![Python](https://img.shields.io/pypi/pyversions/sam3-mlx)](https://pypi.org/project/sam3-mlx/)
 [![Downloads](https://raw.githubusercontent.com/MedMLX/.github/badges/sam3-mlx.svg)](https://github.com/MedMLX/.github/blob/badges/README.md)
-[![License](https://img.shields.io/badge/License-SAM-blue)](https://github.com/MedMLX/sam3-mlx/blob/v0.5.2/LICENSE)
+[![License](https://img.shields.io/badge/License-SAM-blue)](https://github.com/MedMLX/sam3-mlx/blob/v0.6.0/LICENSE)
 [![Apple Silicon](https://img.shields.io/badge/Apple_Silicon-MLX-black?logo=apple)](https://github.com/ml-explore/mlx)
 [![Hugging Face](https://img.shields.io/badge/%F0%9F%A4%97_Hugging_Face-weights-yellow)](https://huggingface.co/mlx-community/sam3-image)
 [![MedMLX](https://img.shields.io/badge/MedMLX-A51C30)](https://github.com/MedMLX/medmlx)
@@ -32,10 +32,13 @@ Segment objects in images or video frames with text, boxes or points.
 
 ## Install
 
+Use Python 3.13 or 3.14 on an Apple Silicon Mac with Metal. In a fresh project folder,
+create a virtual environment with [uv](https://docs.astral.sh/uv/getting-started/installation/).
+
 ```sh
 uv venv --python 3.13
 source .venv/bin/activate
-uv pip install "sam3-mlx>=0.5.2"
+uv pip install "sam3-mlx>=0.6.0"
 ```
 
 ## Run
@@ -58,9 +61,9 @@ The first run downloads [`mlx-community/sam3-image`](https://huggingface.co/mlx-
 
 ### Inputs and outputs
 
-Grounding finds objects that match the supplied prompts. In the source
-checkout, interactive mode selects one object with a tight box or a foreground
-click. You can include foreground and background clicks in the same request.
+Grounding finds objects that match the supplied prompts. Interactive mode
+selects one object with a tight box or a foreground click. You can include
+foreground and background clicks in the same request.
 
 | Argument | Meaning |
 | --- | --- |
@@ -69,7 +72,7 @@ click. You can include foreground and background clicks in the same request.
 | `overwrite` | Set to `True` to replace the requested files. Other files stay in place |
 | `save_union_mask` | Set to `True` to also save one PNG for all detections |
 | `mode` | `"grounding"` (default) or `"interactive"` |
-| `prompt` | Text such as `"helmet"` for grounding |
+| `prompt` | Text such as `"helmet"` for grounding. Prompts longer than 32 tokens, including the start and end tokens, are truncated with a warning |
 | `box_cxcywh_normalized` | `[center_x, center_y, width, height]` in [0, 1] with positive width and height |
 | `box_label` | `True` for a foreground box. Grounding also accepts `False` |
 | `point_xy_normalized` | One `[x, y]` pair or a list of pairs in [0, 1], relative to image width and height |
@@ -87,10 +90,11 @@ click. You can include foreground and background clicks in the same request.
 | `union_mask` | `union_mask.png` | Optional grayscale mask. Pixels inside any detection are white (255). All others are black (0) |
 | `detections` | `prediction.json` | Pixel boxes `[x0, y0, x1, y1]`, scores, frame-local `object_ids` (video only, otherwise `null`) and the request settings |
 
-- **Images** must be 8-bit. Window high-depth images before exporting a
-  slice from DICOM, NIfTI or a 3D volume to PNG.
+- **Images** must be 8-bit and single-frame; multi-frame files are rejected.
+  Coordinates and masks follow the EXIF display orientation. Window high-depth images before
+  exporting a slice from DICOM, NIfTI or a 3D volume to PNG.
 - **Video folders** use numeric or natural order (`slice_2` before `slice_10`).
-  Video files require `uv pip install "sam3-mlx[video]>=0.5.2"`.
+  Video files require `uv pip install "sam3-mlx[video]>=0.6.0"`.
 - **Results** include paths in `outputs`, pixel coordinate metadata in
   `artifacts` and the contents of `prediction.json` in `details`. With no
   detections the mask shape is `(0, height, width)` and the optional PNG is black.
@@ -256,7 +260,7 @@ Only these converted MLX weights load; Meta's PyTorch `.pt` checkpoints do not. 
 original checkpoints on Hugging Face require an access request; this converted copy
 does not.
 
-Weight terms are the [SAM License](https://github.com/MedMLX/sam3-mlx/blob/v0.5.2/LICENSE):
+Weight terms are the [SAM License](https://github.com/MedMLX/sam3-mlx/blob/v0.6.0/LICENSE):
 
 - royalty-free, including commercial use;
 - not for military, weapons or other uses barred by trade controls;
@@ -272,14 +276,24 @@ Weight terms are the [SAM License](https://github.com/MedMLX/sam3-mlx/blob/v0.5.
 
 Follow the [MedMLX MCP setup guide](https://github.com/MedMLX/medmlx/blob/main/docs/mcp.md) to run `sam3` from an MCP client. Weights download on first use.
 
+For the CLI and MCP server, install the `segment` group in an isolated tool
+environment. Skip the install if you already have `medmlx[all,mcp]`.
+
 ```sh
-uv tool install --python 3.13 "medmlx[all,mcp]"
+uv tool install --python 3.13 "medmlx[segment,mcp]>=0.18.0"
+medmlx doctor sam3
 medmlx describe sam3
+```
+
+Use the sample image above. Match masks in `outputs/cli-helmet/masks.npy` to the detections in `outputs/cli-helmet/prediction.json`.
+
+```sh
+medmlx run sam3 image_path=astronaut.png prompt=helmet output_dir=outputs/cli-helmet
 ```
 
 ## License
 
-Code: [SAM License](https://github.com/MedMLX/sam3-mlx/blob/v0.5.2/LICENSE), with
+Code: [SAM License](https://github.com/MedMLX/sam3-mlx/blob/v0.6.0/LICENSE), with
 MIT-licensed tokenizer code from OpenAI CLIP and open_clip.
-Weights: SAM License. See [third-party notices](https://github.com/MedMLX/sam3-mlx/blob/v0.5.2/THIRD_PARTY_NOTICES.md).
+Weights: SAM License. See [third-party notices](https://github.com/MedMLX/sam3-mlx/blob/v0.6.0/THIRD_PARTY_NOTICES.md).
 Not affiliated with Meta.
