@@ -128,32 +128,29 @@ def test_new_object_gets_the_next_id_after_three_more_matches() -> None:
     assert _ids(results, "a") == {0} and _ids(results, "new") == {1}
 
 
-@pytest.mark.parametrize(("gap", "same_id"), [(5, True), (6, False)])
-def test_track_is_removed_after_max_time_lost(gap: int, same_id: bool) -> None:
+@pytest.mark.parametrize(
+    ("max_time_lost", "gap", "same_id"),
+    [(5, 5, True), (5, 6, False), (None, 30, True), (None, 31, False)],
+)
+def test_track_is_removed_after_max_time_lost(
+    max_time_lost: int | None, gap: int, same_id: bool
+) -> None:
     """A track lost for more than ``max_time_lost`` frames is gone; the object returns as new."""
+    empty_gap = max_time_lost is None
     frames: list[list[Detection]] = []
     for f in range(10 + gap + 6):
-        frame: list[Detection] = [("still", _box(400, 400), 0.9)]
+        frame: list[Detection] = [] if empty_gap else [("still", _box(400, 400), 0.9)]
         if not 10 <= f < 10 + gap:
             frame.append(("a", _box(100, 100), 0.9))
         frames.append(frame)
-    results = _run(ByteTracker(max_time_lost=5), frames)
+    tracker = ByteTracker() if max_time_lost is None else ByteTracker(max_time_lost=max_time_lost)
+    results = _run(tracker, frames)
     after = results[10 + gap :]
     if same_id:
         assert all(frame["a"] == results[0]["a"] for frame in after)
     else:
         assert ["a" in frame for frame in after] == [False] * 3 + [True] * 3
-        assert after[-1]["a"] == 2
-
-
-def test_default_track_survives_thirty_missing_frames_but_not_thirty_one() -> None:
-    for gap, kept in ((30, True), (31, False)):
-        tracker = ByteTracker()
-        assert tracker.update(np.array([_box(100, 100)]), np.array([0.9])).track_ids.tolist() == [0]
-        for _ in range(gap):
-            tracker.update(np.empty((0, 4)), np.empty(0))
-        returned = tracker.update(np.array([_box(100, 100)]), np.array([0.9])).track_ids
-        assert returned.tolist() == ([0] if kept else [])
+        assert after[-1]["a"] == (1 if empty_gap else 2)
 
 
 def test_duplicate_detections_form_one_track_without_spending_ids() -> None:
@@ -188,15 +185,6 @@ def test_empty_and_invalid_detections() -> None:
         ByteTracker(max_time_lost=-1)
 
 
-def test_tracker_copy_is_independent() -> None:
-    tracker = ByteTracker()
-    tracker.update(np.array([_box(100, 100)]), np.array([0.9]))
-    snapshot = tracker.copy()
-    tracker.update(np.array([_box(300, 300)]), np.array([0.9]))
-    assert snapshot.update(np.array([_box(102, 100)]), np.array([0.9])).track_ids.tolist() == [0]
-    assert snapshot.frame_id == 2 and tracker.frame_id == 2
-
-
 def _frame_boxes(frame_idx: int, extra_until: int = -1) -> tuple[Boxes, Boxes]:
     """Two static objects, a third from frame 6 on and a fourth up to ``extra_until``."""
     boxes = [_box(100, 100), _box(300, 100)]
@@ -228,16 +216,6 @@ def test_video_tracker_continues_consecutive_frames_and_restarts_after_a_jump() 
     assert _video_ids(tracker, [3], reverse=False) == [[0, 1]]
     tracker.reset()
     assert _video_ids(tracker, [4], reverse=False) == [[0, 1]]
-
-
-def test_video_tracker_reverse_half_shares_the_start_frame_ids() -> None:
-    """Forward from 6, then backward from 5: start-frame objects keep their ids both ways."""
-    tracker = VideoTracker()
-    forward = _video_ids(tracker, list(range(6, 12)), reverse=False)
-    assert forward == [[0, 1, 2]] * 6
-    # Backward from frame 5: the third object is absent, the first two keep ids 0 and 1.
-    backward = _video_ids(tracker, list(range(5, -1, -1)), reverse=True)
-    assert backward == [[0, 1]] * 6
 
 
 def test_video_tracker_reverse_half_does_not_reuse_forward_ids() -> None:

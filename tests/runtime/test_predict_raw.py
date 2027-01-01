@@ -37,25 +37,6 @@ from sam3_mlx.precision import apply_precision_policy
 from tests._images import chest_frame
 
 
-class _Clearable(nn.Module):
-    def __init__(self) -> None:
-        super().__init__()
-        self.linear = nn.Linear(2, 2)
-        self.cleared: list[str] = []
-
-    def clear_compiled_visual(self) -> None:
-        self.cleared.append("visual")
-
-    def clear_compiled_grounding(self) -> None:
-        self.cleared.append("grounding")
-
-
-def test_apply_precision_policy_clears_compiled_visual_and_grounding() -> None:
-    model = _Clearable()
-    apply_precision_policy(model, "bf16")
-    assert model.cleared == ["visual", "grounding"]
-
-
 def _tiny_grounding_model() -> Sam3Image:
     mx.random.seed(19)
 

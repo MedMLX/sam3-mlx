@@ -1,4 +1,4 @@
-"""Interactive output contracts from upstream SAM3 at 2814fa6.
+"""Interactive output contracts for the MLX prompt encoder and mask decoder.
 
 These execute the MLX prompt encoder and decoder on deterministic synthetic
 features; they do not qualify full-checkpoint image accuracy.

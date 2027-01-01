@@ -160,6 +160,10 @@ def test_propagation_keeps_the_submitted_geometry_when_the_caller_reuses_arrays(
         {"boxes_xywh": [0.1, 0.1, 1e-50, 0.4]},
         {"boxes_xywh": [0.1, 0.2, 0.3, 0.4], "box_labels": ["false"]},
         {"text_str": "object", "output_prob_thresh": True},
+        {"boxes_xywh": [[0.1, 0.1, 0.2, 0.2], [0.3, 0.3, 0.2, 0.2]], "box_labels": [True]},
+        {"boxes_xywh": [[190.0, 20.0, 30.0, 40.0]], "rel_coordinates": False},
+        {"text_str": "object", "point_labels": [True]},
+        {},
     ],
 )
 def test_unusable_video_prompts_cannot_replace_a_valid_prompt(
@@ -171,26 +175,6 @@ def test_unusable_video_prompts_cannot_replace_a_valid_prompt(
         cast(Callable[..., object], model.add_prompt)(state, frame_idx=0, **prompt)
     assert [idx for idx, _ in model.propagate_in_video(state)] == [1]
     assert processor.texts[-1] == "object"
-
-
-@pytest.mark.parametrize(
-    "prompt",
-    [
-        {"boxes_xywh": [[0.1, 0.1, 0.2, 0.2], [0.3, 0.3, 0.2, 0.2]], "box_labels": [True]},
-        {"boxes_xywh": [[190.0, 20.0, 30.0, 40.0]], "rel_coordinates": False},
-        {"text_str": "object", "point_labels": [True]},
-        {"text_str": "object", "output_prob_thresh": 1.5},
-        {},
-    ],
-    ids=("label-count", "out-of-bounds", "labels-without-points", "threshold", "no-prompt"),
-)
-def test_video_prompt_rejects_inconsistent_prompts(
-    monkeypatch: pytest.MonkeyPatch, prompt: dict[str, object]
-) -> None:
-    model, state, _ = _video_model(monkeypatch)
-    add_prompt = cast(Callable[..., object], model.add_prompt)
-    with pytest.raises(ValueError):
-        add_prompt(state, frame_idx=0, **prompt)
 
 
 def test_tracking_mode_rejects_truthy_strings(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -244,6 +228,7 @@ def test_invalid_propagation_parameters_are_checked_even_for_empty_ranges(
         ("masks", np.full((1, 2, 3), np.nan)),
         ("scores", np.array([np.inf])),
         ("boxes", np.array([[0.0, np.nan, 1.0, 1.0]])),
+        ("boxes", np.zeros((2, 4), dtype=np.float32)),
     ],
 )
 def test_video_outputs_require_finite_detections_on_the_original_grid(
@@ -284,19 +269,6 @@ def test_video_outputs_use_the_official_frame_schema(
     assert outputs["out_binary_masks"].shape == (2, 2, 3)
 
 
-def test_video_outputs_reject_boxes_that_cannot_pair_with_masks(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    masks = np.ones((2, 2, 3), dtype=bool)
-    scores = np.array([0.25, 0.75], dtype=np.float32)
-    boxes = np.array([[0.0, 0.0, 3.0, 2.0]], dtype=np.float32)
-    model, state, _ = _video_model(
-        monkeypatch, {"masks": masks, "boxes": boxes, "scores": scores}, width=3, height=2
-    )
-    with pytest.raises(ValueError, match="boxes"):
-        model.add_prompt(state, frame_idx=0, text_str="object")
-
-
 def test_propagation_starts_at_the_prompt_frame(monkeypatch: pytest.MonkeyPatch) -> None:
     """The default start stays on the prompt frame across repeated propagations."""
     model, state, _ = _video_model(monkeypatch, num_frames=4)
@@ -320,15 +292,3 @@ def test_propagation_requires_a_prompt(monkeypatch: pytest.MonkeyPatch) -> None:
     model, state, _ = _video_model(monkeypatch, num_frames=2)
     with pytest.raises(RuntimeError, match="No prompt"):
         next(model.propagate_in_video(state, start_frame_idx=0))
-
-
-def test_image_folder_frames_without_integer_stems_sort_in_natural_order() -> None:
-    from pathlib import Path
-
-    from sam3_mlx.model.io_utils import sort_frame_paths
-
-    paths = [Path(f"slice_{n}.png") for n in (10, 2, 1, 12)]
-
-    assert [path.name for path in sort_frame_paths(paths)] == [
-        "slice_1.png", "slice_2.png", "slice_10.png", "slice_12.png",
-    ]

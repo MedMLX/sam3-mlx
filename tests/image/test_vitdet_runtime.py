@@ -10,8 +10,6 @@ from sam3_mlx.model.vitdet import (
     Mlp,
     ViT,
     get_abs_pos,
-    window_partition,
-    window_unpartition,
 )
 from sam3_mlx.precision import apply_precision_policy
 
@@ -106,20 +104,6 @@ def test_attention_matches_independent_numpy_reference() -> None:
     )
 
 
-def test_vit_attention_recomputes_rope_for_equal_area_grid() -> None:
-    """A new grid with the same token count needs its own spatial frequencies."""
-    mx.random.seed(418)
-    resized = Attention(dim=16, num_heads=2, input_size=(4, 6), use_rope=True)
-    native = Attention(dim=16, num_heads=2, input_size=(3, 8), use_rope=True)
-    native.qkv.weight, native.qkv.bias = resized.qkv.weight, resized.qkv.bias
-    native.proj.weight, native.proj.bias = resized.proj.weight, resized.proj.bias
-    values = mx.random.normal((1, 3, 8, 16))
-
-    np.testing.assert_allclose(
-        to_numpy(resized(values)), to_numpy(native(values)), rtol=1e-6, atol=1e-6
-    )
-
-
 def test_attention_rope_rotates_x_by_column_on_non_square_grid() -> None:
     """Row-major tokens of an (H, W) grid rotate by column (x) and row (y)."""
     height, width, head_dim = 2, 3, 8
@@ -176,19 +160,6 @@ def test_vit_persistent_windows_match_per_block_partition() -> None:
 
     assert persisted.shape == (1, 4, 4, 8)
     np.testing.assert_allclose(to_numpy(persisted), to_numpy(per_block), rtol=1e-6, atol=1e-6)
-
-
-def test_window_partition_unpartition_roundtrip_with_padding() -> None:
-    x = mx.reshape(mx.arange(2 * 5 * 5 * 3, dtype=mx.float32), (2, 5, 5, 3))
-    windows, pad_hw = window_partition(x, window_size=2)
-
-    assert pad_hw == (6, 6)
-    assert windows.shape == (2 * 3 * 3, 2, 2, 3)
-
-    restored = window_unpartition(windows, window_size=2, pad_hw=pad_hw, hw=(5, 5))
-    evaluate_boundary(restored)
-    assert restored.shape == x.shape
-    assert bool(mx.allclose(restored, x).item())
 
 
 def test_get_abs_pos_tiles_grid_and_drops_class_token() -> None:

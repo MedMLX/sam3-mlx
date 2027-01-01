@@ -40,18 +40,10 @@ from sam3_mlx.runner_inputs import (
     validate_arguments,
 )
 from sam3_mlx.runner_outputs import (
-    MASKS_NAME as MASKS_NAME,
-)
-from sam3_mlx.runner_outputs import (
-    PREDICTION_NAME as PREDICTION_NAME,
-)
-from sam3_mlx.runner_outputs import (
     JsonValue,
+    RunResult,
     output_paths,
     write_prediction,
-)
-from sam3_mlx.runner_outputs import (
-    RunResult as RunResult,
 )
 
 if TYPE_CHECKING:

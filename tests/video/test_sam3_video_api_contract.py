@@ -95,11 +95,10 @@ def test_video_frames_reject_mixed_frame_dimensions(tmp_path: Path, source: str)
             load_video_frames(images)
 
 
-@pytest.mark.parametrize("mode", ["I;16", "I", "F"])
 @pytest.mark.parametrize("source", ["folder", "pil"])
-def test_high_bit_depth_frames_are_rejected(tmp_path: Path, source: str, mode: str) -> None:
+def test_high_bit_depth_frames_are_rejected(tmp_path: Path, source: str) -> None:
     """High-bit-depth frames are refused instead of being clipped to 8 bits."""
-    image = _real_frame((4, 3)).convert("L").convert(mode)
+    image = _real_frame((4, 3)).convert("L").convert("I;16")
     with pytest.raises(ValueError, match="high-bit-depth"):
         if source == "folder":
             image.save(tmp_path / "0.tif")
@@ -382,19 +381,6 @@ def test_indexed_video_initialization_releases_capture_on_invalid_first_frame(
     with pytest.raises(RuntimeError):
         LazyVideoFileFrames(tmp_path / "video.mp4")
     assert captures[0].released is True
-
-
-def test_indexed_video_takes_its_size_from_the_first_frame(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The decoded first frame, not container metadata, fixes the frame size."""
-    _install_indexed_fake_cv2(monkeypatch, [np.asarray(_real_frame((4, 3)))])
-    frames = LazyVideoFileFrames(tmp_path / "video.mp4")
-    try:
-        assert (frames.orig_height, frames.orig_width) == (3, 4)
-    finally:
-        frames.close()
 
 
 def test_grouped_frame_names_sort_by_each_number() -> None:

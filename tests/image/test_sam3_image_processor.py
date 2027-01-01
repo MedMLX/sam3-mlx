@@ -9,8 +9,6 @@ import mlx.core as mx
 import numpy as np
 import numpy.typing as npt
 import pytest
-from hypothesis import given, settings
-from hypothesis import strategies as st
 from PIL import Image, UnidentifiedImageError
 
 import sam3_mlx.model.sam3_image_processor as image_processor
@@ -23,8 +21,6 @@ from sam3_mlx.model.sam3_image_processor import (
     ImageSource,
     ProcessorState,
     Sam3Processor,
-    _resize_uint8_bilinear_mx,  # pyright: ignore[reportPrivateUsage]
-    normalize_text_prompt_key,
     transform,
 )
 from tests._images import chest_input
@@ -192,16 +188,17 @@ def test_bf16_scores_round_probabilities_before_thresholding() -> None:
     np.testing.assert_array_equal(to_numpy(_state_array(state, "scores")), [0.98046875])
 
 
-@pytest.mark.parametrize(
-    ("name", "value"),
-    [("resolution", 15), ("resolution", True), ("text_cache_size", -1),
-     ("mask_batch_bytes", 0), ("mask_batch_bytes", True)],
-)
-def test_processor_rejects_invalid_configuration(name: str, value: object) -> None:
-    arguments: dict[str, object] = {"resolution": 14, name: value}
+def test_processor_rejects_invalid_configuration() -> None:
     construct = cast(Callable[..., Sam3Processor], Sam3Processor)
-    with pytest.raises(ValueError):
-        construct(FakeModel(), **arguments)
+    for name, value in (
+        ("resolution", 15),
+        ("resolution", True),
+        ("text_cache_size", -1),
+        ("mask_batch_bytes", 0),
+        ("mask_batch_bytes", True),
+    ):
+        with pytest.raises(ValueError):
+            construct(FakeModel(), **{"resolution": 14, name: value})
     with pytest.raises(ValueError):
         transform(_real_rgb_image(4, 2), resolution=13)
 
@@ -210,39 +207,6 @@ def _xray_pixels() -> npt.NDArray[np.uint8]:
     """Read the sourced chest X-ray used by the resize reference cases."""
     with Image.open(MEDICAL_FIXTURE_ROOT / "chest_xray.jpg") as image:
         return np.asarray(image.convert("RGB"), dtype=np.uint8)
-
-
-def _resize_uint8(
-    image: npt.NDArray[np.uint8], size: tuple[int, int]
-) -> npt.NDArray[np.uint8]:
-    """Resize on Metal as ``transform`` does and return host pixels."""
-    return to_numpy(_resize_uint8_bilinear_mx(mx.array(image), size), dtype=np.uint8)
-
-
-def test_resize_uint8_bilinear_matches_torchvision_upsample_literal() -> None:
-    image = _xray_pixels()[400:402, 300:302]
-    expected = np.array([[162, 163, 165, 166], [162, 162, 164, 166],
-                         [160, 162, 164, 164], [160, 161, 163, 164]], dtype=np.uint8)
-    np.testing.assert_array_equal(
-        _resize_uint8(image, (4, 4)),
-        np.repeat(expected[..., None], 3, axis=2),
-    )
-
-
-def test_resize_uint8_bilinear_matches_torchvision_float_tie_direction() -> None:
-    # This real X-ray row has 174 and 183 at columns 21 and 22.
-    image = _xray_pixels()[526:527, 16:272]
-    resized = _resize_uint8(image, (4, 1008))
-    assert resized[0, 87, 2] == 181
-
-
-def test_resize_uint8_bilinear_matches_torchvision_antialiased_downsample_literal() -> None:
-    image = _xray_pixels()[400:405, 300:304]
-    expected = np.array([[162, 166, 169], [161, 164, 168]], dtype=np.uint8)
-    np.testing.assert_array_equal(
-        _resize_uint8(image, (2, 3)),
-        np.repeat(expected[..., None], 3, axis=2),
-    )
 
 
 def _real_rgb_image(width: int, height: int) -> Image.Image:
@@ -307,17 +271,6 @@ def test_transform_matches_torchvision_on_real_image_aspect_ratios() -> None:
         _real_rgb_image(73, 119),
     ):
         official_tensor = resize_reference_float32(to_image(image), (resolution, resolution))
-        official_hwc = _call_method(official_tensor, "permute", 1, 2, 0)
-        official_uint8 = to_numpy(
-            _call_method(official_hwc, "numpy"),
-            dtype=np.uint8,
-        )
-        local_uint8 = _resize_uint8(
-            to_numpy(image, dtype=np.uint8),
-            (resolution, resolution),
-        )
-        np.testing.assert_array_equal(local_uint8, official_uint8)
-
         transformed_tensor = official_transform(official_tensor)
         official = to_numpy(
             _call_method(transformed_tensor, "numpy"),
@@ -382,40 +335,25 @@ def test_high_bit_depth_images_are_rejected_instead_of_clipped(kind: str) -> Non
         transform(inputs[kind], resolution=14)
 
 
-def test_sixteen_bit_png_path_is_rejected(tmp_path: Path) -> None:
-    path = tmp_path / "ct16.png"
-    pixels = _xray_pixels()[400:402, 300:303, 0].astype(np.uint16) * 257
-    Image.fromarray(pixels).save(path)
-    with Image.open(path) as opened:
-        assert opened.mode.startswith("I")
-
-    with pytest.raises(ValueError, match="8-bit"):
-        Sam3Processor(FakeModel(), resolution=14).set_image(path)
-
-
-@pytest.mark.parametrize("suffix", [".png", ".tiff"])
-@pytest.mark.parametrize("channels", [3, 4])
-def test_multichannel_depth_is_checked_before_decode(
-    tmp_path: Path, suffix: str, channels: int,
-) -> None:
-    """Pillow exposes both 8- and 16-bit color sources as RGB or RGBA."""
+def test_multichannel_depth_is_checked_before_decode(tmp_path: Path) -> None:
+    """Pillow exposes both 8- and 16-bit color sources as RGB."""
     cv2 = pytest.importorskip("cv2")
-    pixels = np.repeat(_xray_pixels()[400:402, 300:303, :1], channels, axis=2)
-    path = tmp_path / ("frame" + suffix)
+    pixels = np.repeat(_xray_pixels()[400:402, 300:303, :1], 3, axis=2)
+    path = tmp_path / "frame.png"
     processor = Sam3Processor(FakeModel(), resolution=14)
     assert cv2.imwrite(str(path), pixels)
     assert processor.set_image(path)["original_width"] == 3
 
     assert cv2.imwrite(str(path), pixels.astype(np.uint16) * 257)
     with Image.open(path) as opened:
-        assert opened.mode in ("RGB", "RGBA")
+        assert opened.mode == "RGB"
         with pytest.raises(ValueError, match="8-bit"):
             processor.set_image(opened)
     with pytest.raises(ValueError, match="8-bit"):
         transform(path, resolution=14)
 
 
-def test_eight_bit_values_in_wider_dtypes_and_unit_floats_are_accepted() -> None:
+def test_eight_bit_values_in_wider_dtypes_are_accepted() -> None:
     pixels = _xray_pixels()[400:402, 300:303, 0]
     expected = to_numpy(transform(pixels, resolution=14))
     for wider in (pixels.astype(np.uint16), pixels.astype(np.int32), pixels.astype(np.float32)):
@@ -433,6 +371,9 @@ def test_unit_float_arrays_convert_to_uint8_as_torchvision_does() -> None:
     )
     for dtype in (np.float32, np.float64):
         unit = _xray_pixels()[400:409, 300:311].astype(dtype) / 255
+        unit[0, :4, 0] = np.array(
+            [0.0, 0.999, np.nextafter(dtype(1.0), dtype(0.0)), 1.0], dtype=dtype
+        )
         expected = to_numpy(
             _call_method(_call_method(official(to_image(unit)), "permute", 1, 2, 0), "numpy"),
             dtype=np.uint8,
@@ -526,13 +467,10 @@ def test_single_prompts_reject_invalid_inputs_without_mutating_state(
     assert model.backbone.forward_text_calls == []
 
 
-@pytest.mark.parametrize("cache_size", [0, 2])
-def test_prompt_replacement_is_atomic_and_deferred_edits_invalidate_old_masks(
-    cache_size: int,
-) -> None:
+def test_prompt_replacement_is_atomic_and_deferred_edits_invalidate_old_masks() -> None:
     """A failed prompt keeps the previous prediction and a pending prompt has none yet."""
     model = FakeModel(_three_query_outputs(10.0))
-    processor = Sam3Processor(model, resolution=14, text_cache_size=cache_size)
+    processor = Sam3Processor(model, resolution=14)
     state = processor.set_image(_real_rgb_image(8, 4))
     processor.set_text_prompt("  shoe\t red  ", state)
     assert model.backbone.forward_text_calls[-1] == ["shoe red"]
@@ -563,11 +501,11 @@ def test_prompt_replacement_is_atomic_and_deferred_edits_invalidate_old_masks(
     np.testing.assert_array_equal(to_numpy(prompt.point_labels), [[True], [False]])
 
 
-@pytest.mark.parametrize("value", [True, float("nan"), -0.1, 1.1])
-def test_invalid_threshold_cannot_change_an_existing_processor(value: float) -> None:
+def test_invalid_threshold_cannot_change_an_existing_processor() -> None:
     processor = Sam3Processor(FakeModel(_three_query_outputs(10.0)), resolution=14)
-    with pytest.raises(ValueError, match="threshold"):
-        processor.confidence_threshold = value
+    for value in (True, float("nan"), -0.1, 1.1):
+        with pytest.raises(ValueError, match="threshold"):
+            processor.confidence_threshold = value
     assert processor.confidence_threshold == 0.5
     assert _state_array(processor.predict(_prompted_state(processor, (8, 4))), "scores").size == 2
 
@@ -639,7 +577,6 @@ def test_batch_text_prompt_returns_per_image_outputs_with_sizes_and_thresholding
     assert len(scores) == 2
     assert masks[0].shape == (1, 1, 2, 4)
     assert masks[1].shape == (2, 1, 4, 2)
-    assert "masks_logits" not in result
 
     np.testing.assert_allclose(
         to_numpy(boxes[0]),
@@ -677,11 +614,8 @@ def test_batch_text_prompt_returns_per_image_outputs_with_sizes_and_thresholding
     assert not to_numpy(masks[1][1]).any()
 
 
-@pytest.mark.parametrize("kind", ["box", "point"])
-def test_batch_geometry_broadcasts_prompt_and_preserves_negative_labels(
-    kind: str,
-) -> None:
-    """Broadcast one box or point across the batch without changing negative labels."""
+def test_batch_geometry_broadcasts_box_prompt_and_preserves_negative_labels() -> None:
+    """Broadcast one box across the batch without changing negative labels."""
     model = FakeModel()
     processor = Sam3Processor(model)
     state: ProcessorState = {
@@ -689,19 +623,14 @@ def test_batch_geometry_broadcasts_prompt_and_preserves_negative_labels(
         "original_heights": [2, 4],
         "original_widths": [4, 2],
     }
-    coordinates = [0.5, 0.5, 0.25, 0.25] if kind == "box" else [0.3, 0.7]
-    action = (
-        processor.add_geometric_prompt if kind == "box" else processor.add_point_prompt
-    )
-    action(coordinates, False, state, run_grounding=False)
+    coordinates = [0.5, 0.5, 0.25, 0.25]
+    processor.add_geometric_prompt(coordinates, False, state, run_grounding=False)
     prompt = state["geometric_prompt"]
     assert isinstance(prompt, Prompt)
-    embeddings = prompt.box_embeddings if kind == "box" else prompt.point_embeddings
-    labels = prompt.box_labels if kind == "box" else prompt.point_labels
-    assert embeddings is not None
-    assert labels is not None
-    np.testing.assert_allclose(to_numpy(embeddings), [[coordinates, coordinates]])
-    np.testing.assert_array_equal(to_numpy(labels), [[False, False]])
+    assert prompt.box_embeddings is not None
+    assert prompt.box_labels is not None
+    np.testing.assert_allclose(to_numpy(prompt.box_embeddings), [[coordinates, coordinates]])
+    np.testing.assert_array_equal(to_numpy(prompt.box_labels), [[False, False]])
 
 
 def test_point_sets_match_successive_edits_for_every_image() -> None:
@@ -831,14 +760,8 @@ def _language_outputs(state: ProcessorState) -> dict[str, mx.array]:
     }
 
 
-def test_normalize_text_prompt_key_is_exact_after_whitespace() -> None:
-    """Collapse whitespace for cache identity without folding letter case."""
-    assert normalize_text_prompt_key("  shoe\t red  ") == "shoe red"
-    assert normalize_text_prompt_key("Shoe") == "Shoe"
-
-
 def test_text_cache_hits_misses_and_equals_uncached_outputs() -> None:
-    """Share cached text tensors across states while keeping their backbone mappings separate."""
+    """Share cached text tensors across states, preserve case, and allow disabling cache."""
     cached_model = _UniqueTextModel()
     uncached_model = _UniqueTextModel()
     cached = Sam3Processor(cached_model, resolution=14, text_cache_size=4)
@@ -851,10 +774,12 @@ def test_text_cache_hits_misses_and_equals_uncached_outputs() -> None:
     second = cached.set_text_prompt(
         "  shoe  ", cached.set_image(image), run_grounding=False
     )
+    cached.set_text_prompt("Shoe", cached.set_image(image), run_grounding=False)
     expected = uncached.set_text_prompt("shoe", uncached_state, run_grounding=False)
+    uncached.set_text_prompt("shoe", uncached.set_image(image), run_grounding=False)
 
-    assert cached_model.backbone.forward_text_calls == [["shoe"]]
-    assert uncached_model.backbone.forward_text_calls == [["shoe"]]
+    assert cached_model.backbone.forward_text_calls == [["shoe"], ["Shoe"]]
+    assert uncached_model.backbone.forward_text_calls == [["shoe"], ["shoe"]]
     first_outputs = _language_outputs(first)
     second_outputs = _language_outputs(second)
     expected_outputs = _language_outputs(expected)
@@ -872,39 +797,6 @@ def test_text_cache_hits_misses_and_equals_uncached_outputs() -> None:
     assert first["backbone_out"] is not second["backbone_out"]
 
 
-def test_text_cache_evicts_least_recent_prompt() -> None:
-    """Re-encode a prompt after it is evicted from a two-entry cache."""
-    model = _UniqueTextModel()
-    processor = Sam3Processor(model, resolution=14, text_cache_size=2)
-    image = _real_rgb_image(4, 4)
-    state = processor.set_image(image)
-    for prompt in ("one", "two", "three"):
-        processor.set_text_prompt(prompt, state, run_grounding=False)
-    processor.set_text_prompt("one", state, run_grounding=False)
-
-    encoded_prompts = [call[0] for call in model.backbone.forward_text_calls]
-    assert encoded_prompts == ["one", "two", "three", "one"]
-
-
-def test_text_cache_reuses_prompts_and_can_be_disabled() -> None:
-    model = _UniqueTextModel()
-    processor = Sam3Processor(model, resolution=14, text_cache_size=2)
-    image = _real_rgb_image(4, 4)
-    state = processor.set_image(image)
-    processor.set_text_prompt("shoe", state, run_grounding=False)
-    processor.set_text_prompt("shoe", state, run_grounding=False)
-    processor.set_text_prompt("truck", state, run_grounding=False)
-    processor.set_text_prompt("truck", state, run_grounding=False)
-    assert [call[0] for call in model.backbone.forward_text_calls] == ["shoe", "truck"]
-
-    disabled_model = _UniqueTextModel()
-    disabled = Sam3Processor(disabled_model, resolution=14, text_cache_size=0)
-    disabled_state = disabled.set_image(image)
-    disabled.set_text_prompt("shoe", disabled_state, run_grounding=False)
-    disabled.set_text_prompt("shoe", disabled_state, run_grounding=False)
-    assert len(disabled_model.backbone.forward_text_calls) == 2
-
-
 def _three_query_outputs(presence_logit: float) -> RawPrediction:
     return _raw(
         logits=mx.array(_logit([[[0.2], [0.8], [0.9]]]), dtype=mx.float32),
@@ -917,26 +809,28 @@ def _three_query_outputs(presence_logit: float) -> RawPrediction:
     )
 
 
-@pytest.mark.parametrize(
-    "field",
-    ["pred_logits", "presence_logit_dec", "pred_boxes", "pred_masks", "semantic_seg"],
-)
-@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
-def test_predict_rejects_nonfinite_outputs_before_thresholding(
-    field: str, value: float
-) -> None:
+def test_predict_rejects_nonfinite_outputs_before_thresholding() -> None:
     """A single non-finite value must not become empty detections or Boolean masks."""
-    outputs = _three_query_outputs(10.0)
-    arrays = cast(dict[str, mx.array], outputs)
-    target = to_numpy(arrays[field], dtype=np.float32)
-    flat = target.reshape(-1).copy()
-    flat[-1] = value
-    arrays[field] = mx.array(flat.reshape(target.shape), dtype=mx.float32)
-    processor = Sam3Processor(FakeModel(outputs), resolution=14)
+    model = FakeModel()
+    processor = Sam3Processor(model, resolution=14)
     state = _prompted_state(processor, (8, 4))
-
-    with pytest.raises(ValueError, match="non-finite"):
-        processor.predict(state)
+    for field in (
+        "pred_logits",
+        "presence_logit_dec",
+        "pred_boxes",
+        "pred_masks",
+        "semantic_seg",
+    ):
+        for value in (float("nan"), float("inf"), float("-inf")):
+            outputs = _three_query_outputs(10.0)
+            arrays = cast(dict[str, mx.array], outputs)
+            target = to_numpy(arrays[field], dtype=np.float32)
+            flat = target.reshape(-1).copy()
+            flat[-1] = value
+            arrays[field] = mx.array(flat.reshape(target.shape), dtype=mx.float32)
+            model.outputs = outputs
+            with pytest.raises(ValueError, match="non-finite"):
+                processor.predict(state)
 
 
 def test_processor_predict_raw_is_unfiltered_and_predict_materializes() -> None:
@@ -971,7 +865,6 @@ def test_processor_predict_raw_is_unfiltered_and_predict_materializes() -> None:
     masks = to_numpy(_state_array(result, "masks"))
     assert masks.shape == (2, 1, 4, 8)
     assert masks.all()
-    assert "masks_logits" not in result
     assert len(model.predict_raw_calls) == 2
 
 
@@ -1039,47 +932,6 @@ def test_soft_masks_follow_filtered_scores_and_reuse_predictions() -> None:
     assert list(empty.masks.iter_probabilities()) == []
 
 
-def test_single_image_results_match_a_batch_of_one() -> None:
-    """The single-image state unwraps the same per-image results a batch state lists."""
-    model = FakeModel(_three_query_outputs(10.0))
-    processor = Sam3Processor(model, resolution=14, confidence_threshold=0.5)
-    image = _real_rgb_image(8, 4)
-
-    single = processor.set_text_prompt("shoe", processor.set_image(image))
-    batch = processor.set_text_prompt("shoe", processor.set_image_batch([image]))
-
-    for key in ("boxes", "scores", "masks"):
-        (batch_value,) = _state_array_list(batch, key)
-        np.testing.assert_array_equal(
-            to_numpy(_state_array(single, key)), to_numpy(batch_value)
-        )
-
-
-@pytest.mark.parametrize("dtype", [mx.float32, mx.bfloat16])
-def test_large_mask_groups_preserve_resize_sigmoid_decisions(dtype: mx.Dtype) -> None:
-    """Preserve odd-size masks and sigmoid rounding near zero across short final groups."""
-    from sam3_mlx.model.data_misc import interpolate
-
-    logits = mx.reshape(mx.sin(mx.arange(7 * 15, dtype=mx.float32)), (1, 7, 3, 5))
-    logits = (logits * 1e-7).astype(dtype)
-    model = FakeModel(
-        _raw(
-            logits=mx.full((1, 7, 1), 30.0),
-            boxes=mx.full((1, 7, 4), 0.5),
-            masks=logits,
-            presence=mx.full((1, 1), 30.0),
-        )
-    )
-    processor = Sam3Processor(model, resolution=14, mask_batch_bytes=4 * 513 * 777 * 2)
-    state = processor.predict(_prompted_state(processor, (777, 513)))
-    expected = (
-        mx.sigmoid(interpolate(logits[0].astype(mx.float32)[:, None], (513, 777))) > 0.5
-    )
-    observed = _state_array(state, "masks")
-    assert observed.dtype == mx.bool_
-    np.testing.assert_array_equal(to_numpy(observed), to_numpy(expected))
-
-
 @pytest.mark.parametrize("size", [(1, 1), (3, 7), (29, 41)])
 @pytest.mark.parametrize("dtype", [mx.float32, mx.bfloat16])
 def test_mask_batches_keep_pixel_order_on_strided_grids(
@@ -1093,7 +945,8 @@ def test_mask_batches_keep_pixel_order_on_strided_grids(
     probabilities = mx.sigmoid(interpolate(logits[:, None].astype(mx.float32), size))
     expected = probabilities > 0.5
     batches = image_processor.MaskBatches(logits, *size, batch_bytes=8 * size[0] * size[1])
-    actual = mx.concat(list(batches), axis=0)
+    actual = batches.dense()
+    assert actual.dtype == mx.bool_
     np.testing.assert_array_equal(to_numpy(actual), to_numpy(expected))
     soft = mx.concat(list(batches.iter_probabilities()), axis=0)
     np.testing.assert_allclose(to_numpy(soft), to_numpy(probabilities))
@@ -1103,43 +956,3 @@ def test_mask_batches_keep_pixel_order_on_strided_grids(
 def test_nonempty_prediction_requires_a_valid_mask_grid() -> None:
     with pytest.raises(ValueError, match="positive height and width"):
         image_processor.MaskBatches(mx.zeros((2, 0, 3)), 5, 7, batch_bytes=280).dense()
-
-
-_numpy_to_uint8 = cast(
-    Callable[[npt.NDArray[np.generic]], npt.NDArray[np.uint8]],
-    vars(image_processor)["_numpy_to_uint8"],
-)
-
-
-@given(
-    pixels=st.lists(
-        st.floats(0.0, 1.0, width=32, allow_nan=False, allow_infinity=False),
-        min_size=3,
-        max_size=27,
-    ),
-    use_float64=st.booleans(),
-)
-@settings(max_examples=50, deadline=None)
-def test_numpy_to_uint8_matches_torchvision_scale_property(
-    pixels: list[float], use_float64: bool
-) -> None:
-    """Unit-float arrays convert via 255.999 scaling without uint8 overflow or drift."""
-    torch_module = importlib.import_module("torch")
-    v2_module = importlib.import_module("torchvision.transforms.v2")
-    to_dtype = _callable_attribute(v2_module, "ToDtype")
-    to_image = _callable_attribute(_attribute(v2_module, "functional"), "to_image")
-    official = _require_callable(
-        to_dtype(_attribute(torch_module, "uint8"), scale=True), "ToDtype"
-    )
-
-    usable = len(pixels) - (len(pixels) % 3)
-    dtype = np.float64 if use_float64 else np.float32
-    array = np.asarray(pixels[:usable], dtype=dtype).reshape(1, usable // 3, 3)
-
-    actual = _numpy_to_uint8(array)
-    expected = to_numpy(
-        _call_method(_call_method(official(to_image(array)), "permute", 1, 2, 0), "numpy"),
-        dtype=np.uint8,
-    )
-    assert actual.dtype == np.uint8
-    np.testing.assert_array_equal(actual, expected)

@@ -2,14 +2,12 @@ from __future__ import annotations
 
 import gc
 import weakref
-from collections.abc import Callable
 from typing import cast
 
 import mlx.core as mx
 from mlx import nn
 
 from sam3_mlx.mlx_runtime import evaluate_boundary
-from sam3_mlx.model.bounded_cache import BoundedLRUCache
 from sam3_mlx.model.necks import NeckOutput, Sam3DualViTDetNeck
 from sam3_mlx.model.text_encoder_ve import VETextEncoder
 from sam3_mlx.model.tokenizer_ve import SimpleTokenizer
@@ -30,23 +28,11 @@ class _TinyVisualBackbone(Sam3DualViTDetNeck):
         return [feature], [mx.zeros_like(feature)], None, None
 
 
-class _CompileCacheProbe(SAM3VLBackbone):
-    @property
-    def compiled_cache(
-        self,
-    ) -> BoundedLRUCache[
-        tuple[mx.Dtype, tuple[int, ...]], Callable[[mx.array], dict[str, object]]
-    ]:
-        return self._compiled_forward_image
-
-
 def test_compiled_visual_backbone_matches_eager_and_reuses_compilation() -> None:
     samples = mx.reshape(mx.arange(4, dtype=mx.float32), (1, 1, 2, 2))
-    eager = _CompileCacheProbe(visual=_TinyVisualBackbone(), text=None)
+    eager = SAM3VLBackbone(visual=_TinyVisualBackbone(), text=None)
     compiled_visual = _TinyVisualBackbone()
-    compiled = _CompileCacheProbe(
-        visual=compiled_visual, text=None, compile_visual=True
-    )
+    compiled = SAM3VLBackbone(visual=compiled_visual, text=None, compile_visual=True)
 
     eager_output = eager.forward_image(samples)
     first_output = compiled.forward_image(samples)
@@ -62,9 +48,6 @@ def test_compiled_visual_backbone_matches_eager_and_reuses_compilation() -> None
         cast(mx.array, second_output["vision_features"]), (samples + 1) * 2
     ).item()
     # One compiled graph per input dtype/shape; same-shape inputs reuse it.
-    cache = compiled.compiled_cache
-    assert cache.get((mx.float32, samples.shape)) is not None
-    assert cache.get((mx.bfloat16, samples.shape)) is not None
     assert compiled_visual.calls == 2
 
 

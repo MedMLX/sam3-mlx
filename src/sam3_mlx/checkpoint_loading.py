@@ -52,7 +52,7 @@ class Sam3CheckpointLoadReport:
     shape_mismatched: tuple[Sam3CheckpointShapeMismatch, ...]
 
 
-def audit_sam3_checkpoint_load(
+def _audit_sam3_checkpoint_load(
     model: nn.Module,
     weights: Mapping[str, mx.array],
 ) -> Sam3CheckpointLoadReport:
@@ -84,20 +84,16 @@ def audit_sam3_checkpoint_load(
     )
 
 
-def _format_checkpoint_shape_mismatches(
-    report: Sam3CheckpointLoadReport,
-    *,
-    limit: int = 10,
-) -> str:
-    """Summarize the first ``limit`` shape mismatches as a ``;``-joined message fragment."""
+def _format_checkpoint_shape_mismatches(report: Sam3CheckpointLoadReport) -> str:
+    """Summarize the first 10 shape mismatches as a ``;``-joined message fragment."""
     mismatches = report.shape_mismatched
     shown = [
         f"{mismatch.key}: model {mismatch.model_shape}, "
         f"checkpoint {mismatch.checkpoint_shape}"
-        for mismatch in mismatches[:limit]
+        for mismatch in mismatches[:10]
     ]
-    if len(mismatches) > limit:
-        shown.append(f"... and {len(mismatches) - limit} more")
+    if len(mismatches) > 10:
+        shown.append(f"... and {len(mismatches) - 10} more")
     return "; ".join(shown)
 
 
@@ -224,7 +220,7 @@ def load_image_checkpoint(
         label = f"{path} + interactive {interactive_checkpoint_path}"
     if not weights:
         raise ValueError(f"No weights found in checkpoint: {label}")
-    report = audit_sam3_checkpoint_load(model, weights)
+    report = _audit_sam3_checkpoint_load(model, weights)
     if report.shape_mismatched:
         raise ValueError(
             "SAM3 checkpoint has shape-mismatched weights and was not loaded: "

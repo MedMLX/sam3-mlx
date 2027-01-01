@@ -11,7 +11,6 @@ import numpy as np
 
 from sam3_mlx.model.data_misc import FindStage
 from sam3_mlx.model.geometry_encoders import Prompt
-from sam3_mlx.model.prompt_state import PointInput, PointLabels
 from sam3_mlx.model.sam3_image import RawPrediction
 
 FRAME_SIZE = (640, 480)
@@ -74,28 +73,6 @@ class FakeImageProcessor:
     ) -> dict[str, object]:
         del run_grounding
         return {**state, "text_prompt": prompt}
-
-    def add_geometric_prompt(
-        self,
-        box: list[float],
-        label: bool,
-        state: dict[str, object],
-        *,
-        run_grounding: bool = True,
-    ) -> dict[str, object]:
-        del run_grounding
-        return {**state, "box_prompt": (box, label)}
-
-    def add_point_prompt(
-        self,
-        point: PointInput,
-        label: PointLabels,
-        state: dict[str, object],
-        *,
-        run_grounding: bool = True,
-    ) -> dict[str, object]:
-        del run_grounding
-        return {**state, "point_prompt": (point, label)}
 
     def predict(self, state: dict[str, object]) -> dict[str, object]:
         return state

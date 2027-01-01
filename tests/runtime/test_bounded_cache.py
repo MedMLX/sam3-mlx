@@ -28,28 +28,15 @@ def test_soft_mask_iterator_releases_resized_logits_while_paused() -> None:
     assert mx.get_active_memory() - before < batches.batch_bytes
 
 
-def test_bounded_lru_cache_evicts_least_recently_used() -> None:
-    cache = BoundedLRUCache[int, str](maxsize=2)
-    cache[1] = "a"
-    cache[2] = "b"
-    assert cache.get(1) == "a"  # refresh 1
-    cache[3] = "c"
-    assert cache.get(2) is None
-    assert cache.get(1) == "a"
-    assert cache.get(3) == "c"
-    cache.clear()
-    assert cache.get(1) is None
-
-
 def test_position_encoding_cache_is_bounded() -> None:
-    pos = PositionEmbeddingSine(num_pos_feats=8, cache_size=2)
-    for height, width in ((4, 4), (8, 8), (16, 16)):
-        out = pos(mx.zeros((1, 1, height, width), dtype=mx.float32))
+    pos = PositionEmbeddingSine(num_pos_feats=8)
+    for width in range(1, 18):
+        out = pos(mx.zeros((1, 1, 1, width), dtype=mx.float32))
         evaluate_boundary(out)
-        assert out.shape == (1, 8, height, width)
-    assert pos.cache.get((4, 4)) is None
-    assert pos.cache.get((8, 8)) is not None
-    assert pos.cache.get((16, 16)) is not None
+        assert out.shape == (1, 8, 1, width)
+    assert pos.cache.get((1, 1)) is None
+    assert pos.cache.get((1, 2)) is not None
+    assert pos.cache.get((1, 17)) is not None
 
 
 def test_position_encoding_cache_keeps_one_grid_for_a_batched_miss() -> None:

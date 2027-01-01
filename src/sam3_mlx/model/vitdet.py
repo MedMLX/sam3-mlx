@@ -14,12 +14,7 @@ from collections.abc import Sequence
 from typing import cast
 
 import mlx.core as mx
-from medmlx_core.attention_windows import (
-    window_partition as window_partition,
-)
-from medmlx_core.attention_windows import (
-    window_unpartition as window_unpartition,
-)
+from medmlx_core.attention_windows import window_partition, window_unpartition
 from medmlx_core.rope_2d import rotary_qk
 from medmlx_core.typing import MlxRuntime
 from mlx import nn

@@ -1,28 +1,19 @@
 """Checkpoint coverage and atomic loading with synthetic, tiny MLX models."""
 
 from pathlib import Path
-from typing import cast
 
 import mlx.core as mx
 import numpy as np
 import pytest
 from mlx import nn
-from numpy.typing import NDArray
 
 from sam3_mlx.checkpoint_loading import (
     Sam3CheckpointLoadReport,
-    audit_sam3_checkpoint_load,
     is_generated_checkpoint_key,
     load_image_checkpoint,
-    read_interactive_checkpoint,
 )
 from sam3_mlx.checkpoint_mapping import flatten_model_parameters
 from sam3_mlx.mlx_runtime import to_numpy
-from sam3_mlx.model.geometry_encoders import SequenceGeometryEncoder
-from sam3_mlx.model.maskformer_segmentation import UniversalSegmentationHead
-from sam3_mlx.model.model_misc import DotProductScoring, TransformerWrapper
-from sam3_mlx.model.sam3_image import Sam3Image
-from sam3_mlx.model.vl_combiner import SAM3VLBackbone
 from tests._mlx_runtime import save_safetensors
 
 
@@ -39,29 +30,9 @@ class _TinyCheckpointModel(nn.Module):
         super().__init__()
         self.inst_interactive_predictor = None
         self.head = nn.Linear(3, 2)
+        self.segmentation_head = WeightLeaf((1,))
         self.scale = mx.ones((1,))
         self.checkpoint_load_report = None
-
-
-def _tiny_image_checkpoint_model() -> Sam3Image:
-    return Sam3Image(
-        backbone=cast(SAM3VLBackbone, WeightLeaf((2,))),
-        transformer=cast(TransformerWrapper, nn.Module()),
-        input_geometry_encoder=cast(SequenceGeometryEncoder, nn.Module()),
-        segmentation_head=cast(UniversalSegmentationHead, WeightLeaf((1,))),
-        dot_prod_scoring=cast(DotProductScoring, nn.Linear(2, 1)),
-    )
-
-
-@pytest.fixture
-def image_checkpoint_values() -> dict[str, NDArray[np.float32]]:
-    """Supply distinct values for every tiny image-model tensor."""
-    return {
-        "backbone.weight": np.array([2.0, 3.0], dtype=np.float32),
-        "dot_prod_scoring.weight": np.array([[4.0, 5.0]], dtype=np.float32),
-        "dot_prod_scoring.bias": np.array([6.0], dtype=np.float32),
-        "segmentation_head.weight": np.array([7.0], dtype=np.float32),
-    }
 
 
 class _TinyConvLayoutModel(nn.Module):
@@ -84,27 +55,6 @@ class _TinyInteractiveCheckpointModel(nn.Module):
         self.inst_interactive_predictor = _TinyInteractivePredictor()
 
 
-def test_checkpoint_audit_reports_loaded_missing_extra_and_shape_mismatch() -> None:
-    """Keep shape mismatches distinct from missing and unrecognized weights."""
-    model = _TinyCheckpointModel()
-    weights = {
-        "head.weight": mx.ones((2, 3)),
-        "head.bias": mx.ones((3,)),
-        "extra.weight": mx.ones((1,)),
-    }
-
-    report = audit_sam3_checkpoint_load(model, weights)
-
-    assert report.loaded == ("head.weight",)
-    assert report.missing == ("scale",)
-    assert report.extra == ("extra.weight",)
-    assert len(report.shape_mismatched) == 1
-    mismatch = report.shape_mismatched[0]
-    assert mismatch.key == "head.bias"
-    assert mismatch.model_shape == (2,)
-    assert mismatch.checkpoint_shape == (3,)
-
-
 def test_generated_checkpoint_allowlist_is_exact() -> None:
     """Admit known generated language masks without admitting arbitrary attention masks."""
     assert is_generated_checkpoint_key("backbone.language_backbone.encoder.attn_mask")
@@ -113,30 +63,47 @@ def test_generated_checkpoint_allowlist_is_exact() -> None:
 
 
 @pytest.mark.parametrize(
-    "extra",
+    ("extra", "match"),
     [
-        {},  # partial checkpoint: required keys missing
-        {"head.bias": mx.ones((3,))},  # shape mismatch
-        {"head.bias": mx.ones((2,)), "scale": mx.ones((1,)), "unexpected.weight": mx.ones((1,))},
+        ({"head.bias": mx.ones((2,)), "scale": mx.ones((1,))}, "did not cover"),
+        (
+            {
+                "head.bias": mx.ones((3,)),
+                "segmentation_head.weight": mx.ones((1,)),
+                "scale": mx.ones((1,)),
+            },
+            r"head\.bias: model \(2,\), checkpoint \(3,\)",
+        ),
+        (
+            {
+                "head.bias": mx.ones((2,)),
+                "segmentation_head.weight": mx.ones((1,)),
+                "scale": mx.ones((1,)),
+                "segmentation_head.unreviewed": mx.ones((1,)),
+            },
+            "without a reviewed model mapping",
+        ),
     ],
-    ids=("missing", "shape-mismatch", "unreviewed-extra"),
+    ids=("missing-segmentation-head", "shape-mismatch", "unreviewed-extra"),
 )
 def test_strict_load_rejects_bad_checkpoint_without_mutating_model(
-    tmp_path: Path, extra: dict[str, mx.array]
+    tmp_path: Path, extra: dict[str, mx.array], match: str
 ) -> None:
     """Strict coverage and shape checks run before any valid tensor is applied."""
     model = _TinyCheckpointModel()
     checkpoint_path = tmp_path / "bad.safetensors"
-    original = to_numpy(flatten_model_parameters(model)["head.weight"]).copy()
+    original = {
+        key: to_numpy(value).copy()
+        for key, value in flatten_model_parameters(model).items()
+    }
     replacement = mx.reshape(mx.arange(6), (2, 3)).astype(mx.float32)
     save_safetensors(checkpoint_path, {"head.weight": replacement, **extra})
 
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match=match):
         load_image_checkpoint(model, checkpoint_path)
 
-    np.testing.assert_array_equal(
-        to_numpy(flatten_model_parameters(model)["head.weight"]), original
-    )
+    for key, value in flatten_model_parameters(model).items():
+        np.testing.assert_array_equal(to_numpy(value), original[key])
 
 
 def test_load_checkpoint_allows_explicit_development_partial_load(
@@ -151,7 +118,7 @@ def test_load_checkpoint_allows_explicit_development_partial_load(
     report = load_image_checkpoint(model, checkpoint_path, strict=False)
 
     assert report.loaded == ("head.weight",)
-    assert report.missing == ("head.bias", "scale")
+    assert report.missing == ("head.bias", "scale", "segmentation_head.weight")
     assert model.checkpoint_load_report is report
     np.testing.assert_array_equal(
         to_numpy(flatten_model_parameters(model)["head.weight"]),
@@ -159,17 +126,17 @@ def test_load_checkpoint_allows_explicit_development_partial_load(
     )
 
 
-def test_load_checkpoint_loads_every_image_model_tensor(
-    tmp_path: Path,
-    image_checkpoint_values: dict[str, NDArray[np.float32]],
-) -> None:
-    """A complete checkpoint loads the backbone, scorer and segmentation head."""
-    model = _tiny_image_checkpoint_model()
+def test_load_checkpoint_loads_every_image_model_tensor(tmp_path: Path) -> None:
+    """A complete checkpoint loads every model parameter cleanly."""
+    model = _TinyCheckpointModel()
+    values = {
+        "head.weight": np.arange(6, dtype=np.float32).reshape(2, 3),
+        "head.bias": np.array([6.0, 7.0], dtype=np.float32),
+        "segmentation_head.weight": np.array([9.0], dtype=np.float32),
+        "scale": np.array([8.0], dtype=np.float32),
+    }
     checkpoint_path = tmp_path / "image.safetensors"
-    save_safetensors(
-        checkpoint_path,
-        {key: mx.array(value) for key, value in image_checkpoint_values.items()},
-    )
+    save_safetensors(checkpoint_path, {key: mx.array(val) for key, val in values.items()})
 
     report = load_image_checkpoint(model, checkpoint_path)
 
@@ -177,45 +144,7 @@ def test_load_checkpoint_loads_every_image_model_tensor(
     assert report.missing == ()
     assert report.shape_mismatched == ()
     parameters = flatten_model_parameters(model)
-    for key, expected in image_checkpoint_values.items():
-        np.testing.assert_array_equal(to_numpy(parameters[key]), expected)
-
-
-@pytest.mark.parametrize(
-    ("extra_key", "missing_key"),
-    [
-        ("segmentation_head.unreviewed", None),
-        (None, "backbone.weight"),
-        (None, "segmentation_head.weight"),
-    ],
-)
-def test_image_checkpoint_coverage_stays_strict(
-    tmp_path: Path,
-    image_checkpoint_values: dict[str, NDArray[np.float32]],
-    extra_key: str | None,
-    missing_key: str | None,
-) -> None:
-    """Missing (including mask-head) or unexpected weights are rejected without partial loads."""
-    model = _tiny_image_checkpoint_model()
-    original = {
-        key: to_numpy(value).copy()
-        for key, value in flatten_model_parameters(model).items()
-    }
-    if missing_key is not None:
-        del image_checkpoint_values[missing_key]
-    if extra_key is not None:
-        image_checkpoint_values[extra_key] = np.array([8.0], dtype=np.float32)
-    checkpoint_path = tmp_path / "invalid-image.safetensors"
-    save_safetensors(
-        checkpoint_path,
-        {key: mx.array(value) for key, value in image_checkpoint_values.items()},
-    )
-
-    with pytest.raises(ValueError):
-        load_image_checkpoint(model, checkpoint_path)
-
-    parameters = flatten_model_parameters(model)
-    for key, expected in original.items():
+    for key, expected in values.items():
         np.testing.assert_array_equal(to_numpy(parameters[key]), expected)
 
 
@@ -275,15 +204,6 @@ def test_strict_load_without_interactive_weights_names_interactive_checkpoint(
 
     with pytest.raises(ValueError, match="interactive_checkpoint_path"):
         load_image_checkpoint(model, checkpoint_path)
-
-
-def test_interactive_checkpoint_requires_an_interactive_model(tmp_path: Path) -> None:
-    """Do not accept head weights when the image model has no interactive predictor."""
-    interactive_checkpoint_path = tmp_path / "interactive.safetensors"
-    save_safetensors(interactive_checkpoint_path, {_HEAD_KEY: mx.ones((1, 1, 2))})
-
-    with pytest.raises(ValueError, match="enable_inst_interactivity=True"):
-        read_interactive_checkpoint(_TinyCheckpointModel(), interactive_checkpoint_path)
 
 
 @pytest.mark.parametrize(

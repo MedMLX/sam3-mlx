@@ -9,7 +9,7 @@ layout. The interactive head checkpoint is already in final MLX form.
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
-from typing import Literal, cast
+from typing import cast
 
 import mlx.core as mx
 import mlx.utils as mlx_utils
@@ -22,7 +22,6 @@ type NormalizedWeights = dict[str, mx.array]
 # ConvTranspose2d (in, out, kH, kW) -> (out, kH, kW, in).
 _CONV2D_FROM_TORCH = (0, 2, 3, 1)
 _CONV_TRANSPOSE2D_FROM_TORCH = (1, 2, 3, 0)
-_VALID_LAYOUTS = frozenset({"auto", "pytorch", "mlx"})
 
 
 def flatten_model_parameters(model: nn.Module) -> NormalizedWeights:
@@ -35,8 +34,6 @@ def flatten_model_parameters(model: nn.Module) -> NormalizedWeights:
 def normalize_sam3_image_weights(
     weights: Mapping[str, mx.array],
     model: nn.Module,
-    *,
-    layout: Literal["auto", "pytorch", "mlx"] = "auto",
 ) -> NormalizedWeights:
     """Return image checkpoint ``weights`` with PyTorch-layout conv kernels in MLX layout.
 
@@ -44,18 +41,12 @@ def normalize_sam3_image_weights(
     transposed individually (supporting partially converted checkpoints such as
     ``mlx-community/sam3-image``). Symmetric 4D kernels (such as ``(O, 3, 3, 3)``
     or ``(C, C, k, k)``) follow the detected layout of their checkpoint or
-    subtree when ``layout == "auto"``, or the explicit ``layout`` override.
+    subtree.
     """
-    if layout not in _VALID_LAYOUTS:
-        raise ValueError(
-            f"Unsupported checkpoint layout {layout!r}; use 'auto', 'pytorch', or 'mlx'"
-        )
     model_shapes = {
         key: value.shape for key, value in flatten_model_parameters(model).items()
     }
     normalized = dict(weights)
-    if layout == "mlx":
-        return normalized
 
     saw_pytorch = False
     saw_mlx = False
@@ -90,10 +81,10 @@ def normalize_sam3_image_weights(
             candidates.append((key, prefix, value, permutation, True))
 
     for key, prefix, value, permutation, is_symmetric in candidates:
-        if not is_symmetric or layout == "pytorch":
+        if not is_symmetric:
             normalized[key] = mx.transpose(value, permutation)
             continue
-        # Symmetric kernel under layout="auto": follow the subtree witness if unambiguous,
+        # Symmetric kernel: follow the subtree witness if unambiguous,
         # otherwise follow the checkpoint-wide witness when all asymmetric convs agree.
         local = subtree_layout.get(prefix, set())
         if local == {"pytorch"} or (not local and saw_pytorch and not saw_mlx):

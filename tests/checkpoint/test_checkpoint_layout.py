@@ -89,13 +89,6 @@ def test_symmetric_conv_kernels_follow_checkpoint_layout() -> None:
     np.testing.assert_array_equal(to_numpy(kept["neck.rgb.weight"]), rgb_torch)
     np.testing.assert_array_equal(to_numpy(kept["neck.sym_up.weight"]), sym_up_torch)
 
-    explicit = normalize_sam3_image_weights(
-        {"neck.rgb.weight": mx.array(rgb_torch)}, _ConvModel(), layout="pytorch"
-    )
-    np.testing.assert_array_equal(
-        to_numpy(explicit["neck.rgb.weight"]), rgb_torch.transpose(0, 2, 3, 1)
-    )
-
 
 def test_partially_converted_checkpoint_transposes_unconverted_convs() -> None:
     """Partially converted checkpoints convert PyTorch tensors while keeping MLX ones."""
