@@ -309,10 +309,9 @@ def build_sam3_video_model(
     ``build_sam3_image_model``) applies only when the image model is built here.
     ``resolution`` is the square model input size, ``confidence_threshold`` the default score
     threshold, and ``frame_feature_cache_size`` bounds the frame encodings kept per session.
-    kept per session. By default the eager FP32 detector keeps 24 trunk outputs.
-    Other models keep four full image encodings.
-    ``frame_feature_cache_bytes`` limits their retained array
-    payload to 1 GiB by default.
+    By default the eager FP32 detector keeps 24 trunk outputs and other models keep four
+    full image encodings. ``frame_feature_cache_bytes`` limits their retained array payload
+    to 1 GiB by default.
 
     Raises:
         ValueError: If both ``checkpoint_path`` and ``image_model`` are given.

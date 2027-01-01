@@ -94,10 +94,12 @@ def _load_input_image(
     """Read 8-bit RGB pixels and identify folder inputs reachable outside the folder.
 
     Raises:
-        InvalidInputError: Unreadable or high-bit-depth input, or a frame index
-            past the end of the video.
+        InvalidInputError: Unreadable, oversized or high-bit-depth input, or a frame
+            index past the end of the video.
         MissingDependencyError: A video file without the OpenCV extra.
     """
+    from PIL.Image import DecompressionBombError
+
     from sam3_mlx import Sam3MlxUnsupportedError
     from sam3_mlx.model.io_utils import (
         EndOfVideo,
@@ -127,7 +129,7 @@ def _load_input_image(
             extra="video",
             hint="Install sam3-mlx[video], or pass a folder of image frames.",
         ) from error
-    except (OSError, ValueError, RuntimeError, EndOfVideo) as error:
+    except (OSError, ValueError, RuntimeError, DecompressionBombError, EndOfVideo) as error:
         kind = "video_path" if video else "image_path"
         raise InvalidInputError(f"Cannot read {kind} {path}: {error}") from error
     if frame is None:
@@ -504,10 +506,18 @@ class Sam3Model:
             return _run_case(case, self._loaded, self._cache, previous=previous)
 
     def close(self) -> None:
-        """Release the weights and cached features. Subsequent runs raise RuntimeError."""
+        """Release the weights, cached features and MLX's freed buffers.
+
+        Subsequent runs raise RuntimeError.
+        """
         with self._lock:
+            if self._loaded is None:
+                return
             self._cache = _ImageCache()
             self._loaded = None
+            import mlx.core as mx
+
+            mx.clear_cache()
 
     def __enter__(self) -> Sam3Model:
         return self

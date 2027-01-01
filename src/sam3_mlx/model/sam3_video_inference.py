@@ -502,7 +502,7 @@ class Sam3VideoInference:
         """Return the requested score threshold, or the model default when None."""
         if output_prob_thresh is None:
             return self.confidence_threshold
-        return validate_threshold(output_prob_thresh)
+        return validate_threshold(output_prob_thresh, "output_prob_thresh")
 
     def _frame_image_state(
         self, inference_state: VideoInferenceState, frame_idx: int, upcoming: range,

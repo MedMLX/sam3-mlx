@@ -27,8 +27,8 @@ import mlx.core as mx
 import numpy as np
 from mlx import nn
 
-from sam3_mlx.mlx_runtime import evaluate_boundary
-from sam3_mlx.model.bounded_cache import BoundedLRUCache, weak_method
+from sam3_mlx.mlx_runtime import compile_method, evaluate_boundary
+from sam3_mlx.model.bounded_cache import BoundedLRUCache
 from sam3_mlx.model.box_ops import box_cxcywh_to_xyxy
 from sam3_mlx.model.data_misc import FindStage
 from sam3_mlx.model.geometry_encoders import Prompt, SequenceGeometryEncoder
@@ -283,7 +283,7 @@ class Sam3Image(nn.Module):
                 """Run the grounding core for this key's feature-grid size."""
                 return target._grounding_core(bound_feat_size, *core_arrays)
 
-            compiled = mx.compile(weak_method(self, core), inputs=self.state)
+            compiled = compile_method(self, core)
             self._compiled_predict_raw[key] = compiled
         return compiled(*arrays)
 

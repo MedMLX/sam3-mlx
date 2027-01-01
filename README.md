@@ -61,9 +61,9 @@ The first run downloads [`mlx-community/sam3-image`](https://huggingface.co/mlx-
 
 ### Inputs and outputs
 
-Grounding finds objects that match the supplied prompts. In the source
-checkout, interactive mode selects one object with a tight box or a foreground
-click. You can include foreground and background clicks in the same request.
+Grounding finds objects that match the supplied prompts. Interactive mode
+selects one object with a tight box or a foreground click. You can include
+foreground and background clicks in the same request.
 
 | Argument | Meaning |
 | --- | --- |
@@ -72,7 +72,7 @@ click. You can include foreground and background clicks in the same request.
 | `overwrite` | Set to `True` to replace the requested files. Other files stay in place |
 | `save_union_mask` | Set to `True` to also save one PNG for all detections |
 | `mode` | `"grounding"` (default) or `"interactive"` |
-| `prompt` | Text such as `"helmet"` for grounding. SAM 3 warns and truncates prompts longer than 32 tokens, including the start and end tokens |
+| `prompt` | Text such as `"helmet"` for grounding. SAM 3 truncates prompts longer than 32 tokens, including the start and end tokens; the unreleased development version also warns |
 | `box_cxcywh_normalized` | `[center_x, center_y, width, height]` in [0, 1] with positive width and height |
 | `box_label` | `True` for a foreground box. Grounding also accepts `False` |
 | `point_xy_normalized` | One `[x, y]` pair or a list of pairs in [0, 1], relative to image width and height |
@@ -90,9 +90,10 @@ click. You can include foreground and background clicks in the same request.
 | `union_mask` | `union_mask.png` | Optional grayscale mask. Pixels inside any detection are white (255). All others are black (0) |
 | `detections` | `prediction.json` | Pixel boxes `[x0, y0, x1, y1]`, scores, frame-local `object_ids` (video only, otherwise `null`) and the request settings |
 
-- **Images** must be 8-bit and single-frame. Coordinates and masks follow the
-  EXIF display orientation. Window high-depth images before exporting a
-  slice from DICOM, NIfTI or a 3D volume to PNG.
+- **Images** must be 8-bit and single-frame. The unreleased development version
+  rejects multi-frame files and applies the EXIF display orientation to
+  coordinates and masks; 0.5.2 does neither. Window high-depth images before
+  exporting a slice from DICOM, NIfTI or a 3D volume to PNG.
 - **Video folders** use numeric or natural order (`slice_2` before `slice_10`).
   Video files require `uv pip install "sam3-mlx[video]>=0.5.2"`.
 - **Results** include paths in `outputs`, pixel coordinate metadata in

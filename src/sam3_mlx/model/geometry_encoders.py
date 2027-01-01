@@ -16,7 +16,8 @@ from dataclasses import dataclass
 import mlx.core as mx
 from mlx import nn
 
-from sam3_mlx.model.bounded_cache import BoundedLRUCache, weak_method
+from sam3_mlx.mlx_runtime import compile_method
+from sam3_mlx.model.bounded_cache import BoundedLRUCache
 from sam3_mlx.model.box_ops import box_cxcywh_to_xyxy
 from sam3_mlx.model.encoder import TransformerEncoderLayer
 from sam3_mlx.model.grid_sample_mlx import grid_sample
@@ -235,9 +236,7 @@ class SequenceGeometryEncoder(nn.Module):
         )
         compiled = self._compiled_points.get(key)
         if compiled is None:
-            compiled = mx.compile(
-                weak_method(self, type(self)._encode_points_eager), inputs=self.state
-            )
+            compiled = compile_method(self, type(self)._encode_points_eager)
             self._compiled_points[key] = compiled
         return compiled(points, labels, img_nhwc)
 
@@ -287,9 +286,7 @@ class SequenceGeometryEncoder(nn.Module):
         )
         compiled = self._compiled_boxes_tail.get(key)
         if compiled is None:
-            compiled = mx.compile(
-                weak_method(self, type(self)._encode_boxes_tail_eager), inputs=self.state
-            )
+            compiled = compile_method(self, type(self)._encode_boxes_tail_eager)
             self._compiled_boxes_tail[key] = compiled
         return compiled(boxes, labels, sampled)
 
@@ -362,8 +359,6 @@ class SequenceGeometryEncoder(nn.Module):
         )
         compiled = self._compiled_encode_tail.get(key)
         if compiled is None:
-            compiled = mx.compile(
-                weak_method(self, type(self)._encode_tail_eager), inputs=self.state
-            )
+            compiled = compile_method(self, type(self)._encode_tail_eager)
             self._compiled_encode_tail[key] = compiled
         return compiled(embeds, mask, feats, pos_embeds), mask
