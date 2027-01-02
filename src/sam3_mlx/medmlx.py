@@ -92,7 +92,7 @@ def _load_input_image(
     """
     from PIL.Image import DecompressionBombError
 
-    from sam3_mlx import Sam3MlxUnsupportedError
+    from sam3_mlx import Sam3UnsupportedError
     from sam3_mlx.model.io_utils import (
         EndOfVideo,
         LazyImageFolderFrames,
@@ -115,7 +115,7 @@ def _load_input_image(
                 sources = (selected, *(p for p in frames.frame_paths if p.is_symlink()))
         finally:
             frames.close()
-    except Sam3MlxUnsupportedError as error:
+    except Sam3UnsupportedError as error:
         raise MissingDependencyError(
             f"Reading the video file {path} requires OpenCV",
             extra="video",

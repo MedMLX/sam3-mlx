@@ -23,7 +23,7 @@ _UPSTREAM_COMMIT = "2814fa619404a722d03e9a012e083e4f293a4e53"
 _UNSUPPORTED_REASONS = frozenset({"optional-dependency"})
 
 
-class Sam3MlxUnsupportedError(NotImplementedError):
+class Sam3UnsupportedError(NotImplementedError):
     """Raised when an upstream SAM3 feature has no MLX implementation."""
 
     def __init__(
@@ -69,8 +69,8 @@ _LAZY_EXPORTS = {
 }
 
 __all__ = [
-    "Sam3MlxUnsupportedError",
     "Sam3Processor",
+    "Sam3UnsupportedError",
     "build_sam3_image_model",
     "build_sam3_predictor",
     "build_sam3_video_model",
