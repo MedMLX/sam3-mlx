@@ -10,7 +10,7 @@ import pytest
 from numpy.typing import NDArray
 from PIL import Image
 
-from sam3_mlx import Sam3MlxUnsupportedError
+from sam3_mlx import Sam3UnsupportedError
 from sam3_mlx.mlx_runtime import to_numpy
 from sam3_mlx.model.bounded_cache import BoundedLRUCache
 from sam3_mlx.model.io_utils import (
@@ -178,7 +178,7 @@ def test_video_file_without_opencv_raises_optional_dependency(
     path = tmp_path / "clip.mp4"
     path.write_bytes(b"not decoded")
     monkeypatch.setitem(sys.modules, "cv2", None)
-    with pytest.raises(Sam3MlxUnsupportedError) as error:
+    with pytest.raises(Sam3UnsupportedError) as error:
         load_video_frames(path)
     assert error.value.reason == "optional-dependency"
 

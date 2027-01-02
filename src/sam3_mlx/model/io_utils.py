@@ -30,7 +30,7 @@ from typing import TYPE_CHECKING, Protocol
 from medmlx_core.images import exceeds_8_bits
 from PIL import Image, ImageOps
 
-from sam3_mlx import Sam3MlxUnsupportedError
+from sam3_mlx import Sam3UnsupportedError
 from sam3_mlx.model.bounded_cache import BoundedLRUCache
 
 if TYPE_CHECKING:
@@ -219,14 +219,14 @@ class LazyVideoFileFrames:
         """Open the video and decode its first frame.
 
         Raises:
-            Sam3MlxUnsupportedError: If OpenCV is not installed.
+            Sam3UnsupportedError: If OpenCV is not installed.
             ValueError: If the video cannot be opened or declares no frames.
             RuntimeError: If the first frame cannot be decoded.
         """
         try:
             import cv2
         except ModuleNotFoundError as exc:
-            raise Sam3MlxUnsupportedError(
+            raise Sam3UnsupportedError(
                 "sam3_mlx.model.io_utils.LazyVideoFileFrames",
                 reason="optional-dependency",
                 detail="Video-file decoding requires OpenCV.",
@@ -337,7 +337,7 @@ def load_video_frames(
         TypeError: If a sequence holds non-PIL items.
         OSError: If an image cannot be read.
         RuntimeError: If the first video frame cannot be decoded.
-        Sam3MlxUnsupportedError: If a video file needs OpenCV and it is missing.
+        Sam3UnsupportedError: If a video file needs OpenCV and it is missing.
     """
     if isinstance(resource, Sequence) and not isinstance(resource, str):
         return _load_pil_sequence(resource)
